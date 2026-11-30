@@ -30,6 +30,13 @@ struct HistoryView: View {
     @State private var spotlightResults: [SpotlightResult] = []
     @State private var sevenDayLogs: [FoodLog] = []
 
+    private struct TopFoods {
+        var allTime: [(name: String, count: Int)] = []
+        var thisYear: [(name: String, count: Int)] = []
+        var lastYear: [(name: String, count: Int)] = []
+    }
+    @State private var topFoods = TopFoods()
+
     private func computeSpotlightResults() {
         let calendar = Calendar.current
         // value: -6 = today + 6 previous days = 7 calendar days inclusive
@@ -123,6 +130,10 @@ struct HistoryView: View {
             }
             .onChange(of: allLogs) { _, _ in
                 computeSpotlightResults()
+                recomputeTopFoods()
+            }
+            .onChange(of: selectedMealFilter) { _, _ in
+                recomputeTopFoods()
             }
         }
     }
@@ -237,44 +248,12 @@ struct HistoryView: View {
     private func loadRecentLogs() {
         Task {
             let calendar = Calendar.current
-            let today = calendar.startOfDay(for: Date())
             let prefs = preferences.first
 
-            // --- Streak (per-day COUNT queries, anchored on cached value) ---
-            let streak: Int
-            let cachedDay = prefs?.streakCachedDate.map { calendar.startOfDay(for: $0) }
-            let cachedValue = prefs?.cachedStreak ?? 0
-
-            if let anchor = cachedDay, anchor == today, cachedValue >= 0 {
-                // Cache is current — free
-                streak = cachedValue
-            } else {
-                var s = 0
-                var checkDate = today
-                while true {
-                    if let anchor = cachedDay, checkDate == anchor, cachedValue > 0 {
-                        s += cachedValue
-                        break
-                    }
-                    let nextDay = calendar.date(byAdding: .day, value: 1, to: checkDate)!
-                    let count = (try? modelContext.fetchCount(
-                        FetchDescriptor<FoodLog>(predicate: #Predicate {
-                            $0.timestamp >= checkDate && $0.timestamp < nextDay
-                        })
-                    )) ?? 0
-                    if count > 0 {
-                        s += 1
-                        checkDate = calendar.date(byAdding: .day, value: -1, to: checkDate)!
-                    } else {
-                        break
-                    }
-                }
-                streak = s
-                if let prefs {
-                    prefs.cachedStreak = streak
-                    prefs.streakCachedDate = Date()
-                    try? modelContext.save()
-                }
+            // --- Streak (shared with TodayView; verifies the cache before trusting it) ---
+            let streak = StreakCalculator.currentStreak(prefs: prefs, context: modelContext)
+            if modelContext.hasChanges {
+                try? modelContext.save()
             }
 
             // --- Oldest log date (1-row fetch) ---
@@ -296,35 +275,29 @@ struct HistoryView: View {
                 let recentLogs = try modelContext.fetch(recentDescriptor)
                 let uniqueDaysInWindow = Set(recentLogs.map { calendar.startOfDay(for: $0.timestamp) }).count
 
-                // Count unique logged days BEFORE the 2-year window by walking backward
-                // from the day before twoYearsAgo down to the oldest log date.
-                // This is at most a few dozen COUNT queries for most users.
+                // Unique logged days BEFORE the 2-year window: one timestamp-only fetch on a
+                // background context (was one COUNT query per day on the main actor — ~1,000
+                // queries for a long imported history).
                 var extraDays = 0
-                if let oldestDate = allTimeOldestDate {
-                    let oldestDay = calendar.startOfDay(for: oldestDate)
-                    let twoYearsAgoDay = twoYearsAgo // already startOfDay
-                    if oldestDay < twoYearsAgoDay {
-                        var checkDay = calendar.date(byAdding: .day, value: -1, to: twoYearsAgoDay)!
-                        while checkDay >= oldestDay {
-                            let nextDay = calendar.date(byAdding: .day, value: 1, to: checkDay)!
-                            let count = (try? modelContext.fetchCount(
-                                FetchDescriptor<FoodLog>(predicate: #Predicate {
-                                    $0.timestamp >= checkDay && $0.timestamp < nextDay
-                                })
-                            )) ?? 0
-                            if count > 0 { extraDays += 1 }
-                            checkDay = calendar.date(byAdding: .day, value: -1, to: checkDay)!
-                        }
-                    }
+                if let oldestDate = allTimeOldestDate,
+                   calendar.startOfDay(for: oldestDate) < twoYearsAgo {
+                    let container = modelContext.container
+                    extraDays = await Task.detached(priority: .userInitiated) {
+                        let ctx = ModelContext(container)
+                        var descriptor = FetchDescriptor<FoodLog>(
+                            predicate: #Predicate { $0.timestamp < twoYearsAgo }
+                        )
+                        descriptor.propertiesToFetch = [\.timestamp]
+                        let timestamps = ((try? ctx.fetch(descriptor)) ?? []).map(\.timestamp)
+                        let cal = Calendar.current
+                        return Set(timestamps.map { cal.startOfDay(for: $0) }).count
+                    }.value
                 }
 
                 let totalDays = uniqueDaysInWindow + extraDays
                 // Streak can never logically exceed total unique days logged
+                // (display-only clamp; the cache is owned by StreakCalculator)
                 let validatedStreak = min(streak, totalDays)
-                if validatedStreak != streak, let prefs {
-                    prefs.cachedStreak = validatedStreak
-                    try? modelContext.save()
-                }
 
                 calculatedStreak = validatedStreak
                 allLogs = recentLogs
@@ -647,38 +620,30 @@ struct HistoryView: View {
         return allLogs
     }
     
-    private var topFoodsAllTime: [(name: String, count: Int)] {
-        getTopFoods(from: filteredLogs, limit: 10)
-    }
-    
-    private var topFoodsThisYear: [(name: String, count: Int)] {
+    private var topFoodsAllTime: [(name: String, count: Int)] { topFoods.allTime }
+    private var topFoodsThisYear: [(name: String, count: Int)] { topFoods.thisYear }
+    private var topFoodsLastYear: [(name: String, count: Int)] { topFoods.lastYear }
+
+    /// One pass over `filteredLogs` for all three top-food lists. Runs only when the logs
+    /// or the meal filter change — these used to be computed properties re-evaluated on
+    /// every render, each walking two years of logs and faulting in every log's FoodItem.
+    private func recomputeTopFoods() {
         let calendar = Calendar.current
         let currentYear = calendar.component(.year, from: Date())
-        let logsThisYear = filteredLogs.filter { log in
-            calendar.component(.year, from: log.timestamp) == currentYear
+        var all: [String: Int] = [:], thisYear: [String: Int] = [:], lastYear: [String: Int] = [:]
+        for log in filteredLogs {
+            guard let name = log.foodItem?.name else { continue }
+            all[name, default: 0] += 1
+            switch calendar.component(.year, from: log.timestamp) {
+            case currentYear: thisYear[name, default: 0] += 1
+            case currentYear - 1: lastYear[name, default: 0] += 1
+            default: break
+            }
         }
-        return getTopFoods(from: logsThisYear, limit: 5)
-    }
-    
-    private var topFoodsLastYear: [(name: String, count: Int)] {
-        let calendar = Calendar.current
-        let currentYear = calendar.component(.year, from: Date())
-        let logsLastYear = filteredLogs.filter { log in
-            calendar.component(.year, from: log.timestamp) == currentYear - 1
+        func top(_ counts: [String: Int], _ limit: Int) -> [(name: String, count: Int)] {
+            counts.sorted { $0.value > $1.value }.prefix(limit).map { (name: $0.key, count: $0.value) }
         }
-        return getTopFoods(from: logsLastYear, limit: 5)
-    }
-    
-    private func getTopFoods(from logs: [FoodLog], limit: Int) -> [(name: String, count: Int)] {
-        let foodCounts = logs.reduce(into: [String: Int]()) { counts, log in
-            guard let foodName = log.foodItem?.name else { return }
-            counts[foodName, default: 0] += 1
-        }
-        
-        return foodCounts
-            .sorted { $0.value > $1.value }
-            .prefix(limit)
-            .map { (name: $0.key, count: $0.value) }
+        topFoods = TopFoods(allTime: top(all, 10), thisYear: top(thisYear, 5), lastYear: top(lastYear, 5))
     }
 }
 

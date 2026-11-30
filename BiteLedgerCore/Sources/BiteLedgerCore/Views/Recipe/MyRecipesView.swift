@@ -258,8 +258,18 @@ public struct MyRecipesView: View {
     }
 
     private func deleteRecipe(_ recipe: Recipe) {
-        modelContext.delete(recipe)
-        try? modelContext.save()
+        // The recipe's synthetic FoodItem would cascade-delete with it, leaving its
+        // ServingSizes dangling in meal plans etc. Delete it safely first.
+        do {
+            if let food = recipe.foodItem {
+                recipe.foodItem = nil
+                try FoodItem.safeDelete(food, in: modelContext)
+            }
+            modelContext.delete(recipe)
+            try modelContext.save()
+        } catch {
+            print("Failed to delete recipe: \(error)")
+        }
         recipeToDelete = nil
         loadRecipes()
     }

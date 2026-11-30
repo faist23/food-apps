@@ -17,6 +17,7 @@ struct TodayView: View {
 
     @State private var selectedMeal: MealType?
     @State private var editingLog: FoodLog?
+    @State private var copySkippedMessage: String?
     @State private var showingDailyNutrition = false
     @State private var showingMealNutrition: MealType?
     @State private var selectedDate = Date()
@@ -167,6 +168,17 @@ struct TodayView: View {
                 commitLogs([(food: s.food, meal: meal, isNew: s.isNew)])
             }
         }
+        .alert(
+            "Some items weren't copied",
+            isPresented: Binding(
+                get: { copySkippedMessage != nil },
+                set: { if !$0 { copySkippedMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { copySkippedMessage = nil }
+        } message: {
+            Text(copySkippedMessage ?? "")
+        }
         .sheet(item: $editingLog) { log in
             if let foodItem = log.foodItem {
                 FoodLogEditView(log: log, foodItem: foodItem) { updatedLog in
@@ -262,13 +274,11 @@ struct TodayView: View {
         // streakCachedDate here made loadStreak() (in commitLogs) walk the whole
         // streak — one COUNT query per day, synchronously on the main actor — right
         // as the add sheet dismissed, which delayed taps on FoodSearchView's
-        // checkmark. The first log of today extends a cache computed today by one;
-        // any later log leaves the streak unchanged. `logs` holds today's entries
+        // checkmark. The first log of today extends a cache anchored on yesterday
+        // by one; any later log leaves the streak unchanged. `logs` holds today's entries
         // here (selectedDate is today), so empty == today wasn't counted yet.
-        if Calendar.current.isDateInToday(selectedDate), let prefs = preferences, logs.isEmpty,
-           let cachedDate = prefs.streakCachedDate,
-           Calendar.current.isDateInToday(cachedDate) {
-            prefs.cachedStreak += 1
+        if Calendar.current.isDateInToday(selectedDate), let prefs = preferences, logs.isEmpty {
+            StreakCalculator.recordFirstLogToday(prefs: prefs)
         }
 
         // Optimistic: insert at correct sorted position without a fetch round-trip.
@@ -371,61 +381,12 @@ struct TodayView: View {
     }
     
     private func loadStreak() {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-
-        // Instant return: cache is already current for today
-        if let prefs = preferences,
-           let cachedDate = prefs.streakCachedDate,
-           calendar.startOfDay(for: cachedDate) == today {
-            currentStreak = prefs.cachedStreak
-            return
-        }
-
-        // Walk backward from today one COUNT query per day.
-        // Each query is O(1) with a timestamp index — no full table scan.
-        // When we reach the cached date we trust the stored value for that day
-        // and everything before it, so we stop early. For a typical "opened the
-        // app this morning" session this costs exactly 1–2 queries.
+        // StreakCalculator verifies the cache with ~3 indexed COUNT queries and only
+        // walks backward day-by-day when the cache is missing or inconsistent.
+        // Deferred a main-actor hop so it stays off the add-sheet dismiss path.
         Task {
-            let cachedDay = preferences?.streakCachedDate.map { calendar.startOfDay(for: $0) }
-            let cachedValue = preferences?.cachedStreak ?? 0
-
-            var streak = 0
-            var checkDate = today
-
-            while true {
-                // Short-circuit: we've walked back to the cached anchor day.
-                // Since that day was already verified when we wrote the cache,
-                // just add the stored count for it and everything before.
-                if let anchor = cachedDay, checkDate == anchor, cachedValue > 0 {
-                    streak += cachedValue
-                    break
-                }
-
-                let nextDay = calendar.date(byAdding: .day, value: 1, to: checkDate)!
-                let count = (try? modelContext.fetchCount(
-                    FetchDescriptor<FoodLog>(predicate: #Predicate {
-                        $0.timestamp >= checkDate && $0.timestamp < nextDay
-                    })
-                )) ?? 0
-
-                if count > 0 {
-                    streak += 1
-                    checkDate = calendar.date(byAdding: .day, value: -1, to: checkDate)!
-                } else if checkDate == today {
-                    // Today is in progress — no logs yet doesn't break the streak
-                    checkDate = calendar.date(byAdding: .day, value: -1, to: checkDate)!
-                } else {
-                    break
-                }
-            }
-
-            currentStreak = streak
-
-            if let prefs = preferences {
-                prefs.cachedStreak = streak
-                prefs.streakCachedDate = Date()
+            currentStreak = StreakCalculator.currentStreak(prefs: preferences, context: modelContext)
+            if modelContext.hasChanges {
                 try? modelContext.save()
             }
         }
@@ -490,68 +451,37 @@ struct TodayView: View {
             let allYesterdayLogs = try modelContext.fetch(descriptor)
             let yesterdayLogs = allYesterdayLogs.filter { $0.mealType == meal }
             
+            let timestamp: Date
+            if Calendar.current.isDateInToday(selectedDate) {
+                timestamp = Date()
+            } else {
+                var components = Calendar.current.dateComponents([.year, .month, .day], from: selectedDate)
+                components.hour = 12
+                timestamp = Calendar.current.date(from: components) ?? selectedDate
+            }
+
+            // FoodLog.duplicate carries the frozen nutrition and loggedAmount/loggedUnit over
+            // verbatim; it only fails when the original's food was deleted.
+            var skipped = 0
             for oldLog in yesterdayLogs {
-                guard let foodItem = oldLog.foodItem else { continue }
-                
-                let timestamp: Date
-                if Calendar.current.isDateInToday(selectedDate) {
-                    timestamp = Date()
-                } else {
-                    var components = Calendar.current.dateComponents([.year, .month, .day], from: selectedDate)
-                    components.hour = 12
-                    timestamp = Calendar.current.date(from: components) ?? selectedDate
+                guard let newLog = FoodLog.duplicate(
+                    oldLog, mealType: meal, timestamp: timestamp, context: modelContext
+                ) else {
+                    skipped += 1
+                    continue
                 }
-                
-                guard let servingSize = oldLog.servingSize else { continue }
-                
-                // Create new log with same serving size and quantity
-                let newLog = FoodLog.create(
-                    mealType: meal,
-                    quantity: oldLog.quantity,
-                    food: foodItem,
-                    serving: servingSize,
-                    timestamp: timestamp,
-                    context: modelContext
-                )
-                
-                // Override with cached nutrition from original log to preserve exact values
-                newLog.caloriesAtLogTime = oldLog.caloriesAtLogTime
-                newLog.proteinAtLogTime = oldLog.proteinAtLogTime
-                newLog.carbsAtLogTime = oldLog.carbsAtLogTime
-                newLog.fatAtLogTime = oldLog.fatAtLogTime
-                newLog.fiberAtLogTime = oldLog.fiberAtLogTime
-                newLog.sugarAtLogTime = oldLog.sugarAtLogTime
-                newLog.sodiumAtLogTime = oldLog.sodiumAtLogTime
-                newLog.saturatedFatAtLogTime = oldLog.saturatedFatAtLogTime
-                newLog.transFatAtLogTime = oldLog.transFatAtLogTime
-                newLog.monounsaturatedFatAtLogTime = oldLog.monounsaturatedFatAtLogTime
-                newLog.polyunsaturatedFatAtLogTime = oldLog.polyunsaturatedFatAtLogTime
-                newLog.cholesterolAtLogTime = oldLog.cholesterolAtLogTime
-                newLog.magnesiumAtLogTime = oldLog.magnesiumAtLogTime
-                newLog.zincAtLogTime = oldLog.zincAtLogTime
-                newLog.vitaminAAtLogTime = oldLog.vitaminAAtLogTime
-                newLog.vitaminCAtLogTime = oldLog.vitaminCAtLogTime
-                newLog.vitaminDAtLogTime = oldLog.vitaminDAtLogTime
-                newLog.vitaminEAtLogTime = oldLog.vitaminEAtLogTime
-                newLog.vitaminKAtLogTime = oldLog.vitaminKAtLogTime
-                newLog.vitaminB6AtLogTime = oldLog.vitaminB6AtLogTime
-                newLog.vitaminB12AtLogTime = oldLog.vitaminB12AtLogTime
-                newLog.folateAtLogTime = oldLog.folateAtLogTime
-                newLog.cholineAtLogTime = oldLog.cholineAtLogTime
-                newLog.calciumAtLogTime = oldLog.calciumAtLogTime
-                newLog.ironAtLogTime = oldLog.ironAtLogTime
-                newLog.potassiumAtLogTime = oldLog.potassiumAtLogTime
-                newLog.caffeineAtLogTime = oldLog.caffeineAtLogTime
-                
                 modelContext.insert(newLog)
+            }
+            if skipped > 0 {
+                copySkippedMessage = skipped == yesterdayLogs.count
+                    ? "None of these items could be copied — their foods have been deleted."
+                    : "\(skipped) of \(yesterdayLogs.count) items couldn't be copied — their foods have been deleted."
             }
             
             try? modelContext.save()
             loadLogsForSelectedDate()
-            if let prefs = preferences {
-                prefs.streakCachedDate = nil
-                try? modelContext.save()
-            }
+            // StreakCalculator re-verifies the cache, so no need to invalidate it
+            // (which would force a full day-by-day walk).
             loadStreak()
         } catch {
             print("Error copying meals: \(error)")
@@ -680,11 +610,11 @@ struct TodayView: View {
                         modelContext.delete(log)
                         try? modelContext.save()
                         loadLogsForSelectedDate()
-                        // Deleting today's last log un-counts today: drop the cache so
-                        // the next stageLog doesn't increment on top of a stale value.
+                        // Deleting today's last log un-counts today: roll the cache back
+                        // to yesterday so the next first log extends it correctly.
                         if Calendar.current.isDateInToday(selectedDate), logs.isEmpty,
                            let prefs = preferences {
-                            prefs.streakCachedDate = nil
+                            StreakCalculator.recordTodayCleared(prefs: prefs)
                             loadStreak()
                         }
                     },

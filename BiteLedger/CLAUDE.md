@@ -387,19 +387,28 @@ a completely separate prefix namespace that the seeder never touches.
   `nil` when the caller will handle `FoodHistoryEntry.upsert()` separately
   (e.g. TodayView's deferred task). Pass the model context in bulk-create paths
   (CSVImporter, `copyMealFromYesterday`, `MealEntryView`) to keep the index current.
-- **`TodayView.loadStreak()`** short-circuits via the `streakCachedDate`/`cachedStreak`
-  cache — if the cache is current for today it returns immediately with no DB query.
+- **`TodayView.loadStreak()`** defers to `StreakCalculator.currentStreak` in a `Task` — a
+  verified cache costs ~3 indexed COUNT queries; it only walks day-by-day when the cache is
+  missing or inconsistent (see Streak Cache below).
 
 ---
 
 ## Streak Cache
 
-`UserPreferences.cachedStreak` + `streakCachedDate` store a cached anchor so
-per-day COUNT queries walk backward and short-circuit at the cached value.
+All streak logic lives in `StreakCalculator` (`BiteLedgerCore/Services/StreakCalculator.swift`),
+shared by `TodayView` and `HistoryView`. Do not reimplement the walk in a view.
+
+Cache semantics (`UserPreferences`):
+- `streakCachedDate` = start of the most recent day **verified to have logs**
+- `cachedStreak` = consecutive logged days ending on (and including) that day
+
+- `currentStreak(prefs:context:)` verifies the cache (anchor day + streak start have logs, day
+  before start has none — 3 COUNT queries) before trusting it, so stale/legacy caches recompute
+- Today with 0 logs never breaks the streak (in progress)
+- `stageLog` calls `recordFirstLogToday` (extends a yesterday-anchored cache by one);
+  deleting today's last log calls `recordTodayCleared` (rolls back to yesterday)
 - `deleteAllData()` resets `cachedStreak = 0` and clears `streakCachedDate`
-- `loadStreak()` skips today if it has 0 logs (today is in-progress, not missed)
-- `copyMealFromYesterday()` invalidates the cache and calls `loadStreak()`
-  after saving
+- `copyMealFromYesterday()` just calls `loadStreak()` after saving — no invalidation needed
 
 ---
 
