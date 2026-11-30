@@ -51,9 +51,9 @@ struct BackupRestoreView: View {
 
     private var storeSummary: String {
         var parts: [String] = []
-        if logCount > 0 { parts.append("\(logCount) logs") }
-        if foodCount > 0 { parts.append("\(foodCount) foods") }
-        if recipeCount > 0 { parts.append("\(recipeCount) recipes") }
+        if logCount > 0 { parts.append(Self.count(logCount, "log")) }
+        if foodCount > 0 { parts.append(Self.count(foodCount, "food")) }
+        if recipeCount > 0 { parts.append(Self.count(recipeCount, "recipe")) }
         return parts.isEmpty ? "Nothing to back up" : parts.joined(separator: ", ")
     }
 
@@ -69,13 +69,13 @@ struct BackupRestoreView: View {
     private var resetConfirmationMessage: String {
         switch resetScope {
         case .logsOnly:
-            return "Permanently delete all \(logCount) food logs? Your food items and recipes will remain."
+            return "Permanently delete \(Self.count(logCount, "food log"))? Your food items and recipes will remain."
         case .allFoodData:
             return "Permanently delete all food logs and food items? Your recipes will remain."
         case .recipesOnly:
-            return "Permanently delete all \(recipeCount) recipes and their ingredients? Your food logs will remain."
+            return "Permanently delete \(Self.count(recipeCount, "recipe")) and their ingredients? Your food logs will remain."
         case .everything:
-            return "Permanently delete all \(logCount) food logs, all food items, and all \(recipeCount) recipes? This cannot be undone."
+            return "Permanently delete \(Self.count(logCount, "food log")), all food items, and \(Self.count(recipeCount, "recipe"))? This cannot be undone."
         }
     }
 
@@ -227,6 +227,11 @@ struct BackupRestoreView: View {
         .task { refreshCounts() }
     }
 
+    /// "1 recipe", "2 recipes" — avoids "1 recipes".
+    static func count(_ n: Int, _ noun: String) -> String {
+        "\(n) \(noun)\(n == 1 ? "" : "s")"
+    }
+
     /// COUNT queries — no model objects are loaded.
     private func refreshCounts() {
         logCount = (try? modelContext.fetchCount(FetchDescriptor<FoodLog>())) ?? 0
@@ -312,14 +317,14 @@ struct BackupRestoreView: View {
                     importProgress = ""
                     resultTitle = "Restore Complete"
                     var parts: [String] = []
-                    if restoreResult.foodsImported > 0 { parts.append("\(restoreResult.foodsImported) foods") }
-                    if restoreResult.logsImported > 0 { parts.append("\(restoreResult.logsImported) logs") }
-                    if restoreResult.recipesImported > 0 { parts.append("\(restoreResult.recipesImported) recipes") }
+                    if restoreResult.foodsImported > 0 { parts.append(Self.count(restoreResult.foodsImported, "food")) }
+                    if restoreResult.logsImported > 0 { parts.append(Self.count(restoreResult.logsImported, "log")) }
+                    if restoreResult.recipesImported > 0 { parts.append(Self.count(restoreResult.recipesImported, "recipe")) }
                     resultMessage = parts.isEmpty
                         ? "No new items were imported."
                         : "Imported \(parts.joined(separator: ", "))."
                     if !restoreResult.errors.isEmpty {
-                        resultMessage += " \(restoreResult.errors.count) item(s) had warnings."
+                        resultMessage += " \(Self.count(restoreResult.errors.count, "item")) had warnings."
                     }
                     showingResult = true
                 }

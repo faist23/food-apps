@@ -22,13 +22,36 @@ final class BiteLedgerUITests: XCTestCase {
         // Put teardown code here. This method is called after the invocation of each test method in the class.
     }
 
+    /// Smoke test: launch, visit every tab, and open/close the Add Food sheet. Catches
+    /// screens that crash or fail to load (e.g. a store error screen) before a device does.
     @MainActor
-    func testExample() throws {
-        // UI tests must launch the application that they test.
+    func testSmoke_everyTabLoads_andAddFoodSheetOpens() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
+        let tabs = app.tabBars
+        XCTAssertTrue(tabs.buttons["Today"].waitForExistence(timeout: 20), "app didn't reach the tab bar")
+        XCTAssertFalse(app.staticTexts["Unable to Load Data"].exists, "store failed to open")
+
+        // Today → Add Food sheet
+        XCTAssertTrue(app.staticTexts["BREAKFAST"].waitForExistence(timeout: 10))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Add Food'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Add Food"].waitForExistence(timeout: 10), "Add Food sheet didn't open")
+        XCTAssertTrue(app.textFields["Search"].exists)
+        app.navigationBars["Add Food"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["BREAKFAST"].waitForExistence(timeout: 10), "Add Food sheet didn't close")
+
+        // History
+        tabs.buttons["History"].tap()
+        XCTAssertTrue(app.staticTexts["Total Days"].waitForExistence(timeout: 15), "History didn't load")
+
+        // Recipes
+        tabs.buttons["Recipes"].tap()
+        XCTAssertTrue(app.navigationBars["My Recipes"].waitForExistence(timeout: 10), "Recipes didn't load")
+
+        // Settings
+        tabs.buttons["Settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), "Settings didn't load")
     }
 
     @MainActor
