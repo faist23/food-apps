@@ -378,6 +378,17 @@ a completely separate prefix namespace that the seeder never touches.
   `FoodSearchView` inserts the food's id into `addedFoodIDs`, which `RecentFoodsForMealView`
   hides. The meal-copy path deliberately skips `refreshLogs()`, so `allLogs` is stale after it;
   do not "fix" duplicates in Recent by refetching there.
+- **After an add, `FoodSearchView.refreshLogs(addedFoodID:)` merges that food's newest logs
+  into `allLogs`** (`merging(_:into:limit:)`) and patches `lastLogByFoodID` — do NOT go back to
+  re-fetching 1000 logs + the whole `FoodHistoryEntry` index per add (measured ~0.25 s on
+  device). The history index is reloaded lazily (`foodHistoryIsStale`) on the next search or
+  My Foods visit, since the host's deferred `commitLogs` updates it after the add anyway.
+- **`FoodSearchView` lookups are built once per load, never per row/match** —
+  `RecentFoodsForMealView.summarize` (one pass for the list + each row's last log),
+  `lastLogByFoodID`, `lastHistoryDateByFoodID`, and `foodHistoryDescriptor()` prefetches
+  `\.food` (otherwise ~800 single-row fault fetches per search).
+- **`HistoryView` charts read `dayTotals`** (built once per load / chart-set change via
+  `buildDayTotals`), not a per-nutrient regroup of the window's logs inside `body`.
 - **The meal sheet must not force keyboard focus** — drop `isSearchFocused = false` before
   presenting the meal sheet and do NOT set `isSearchFocused = true` in its `onDismiss`.
   A programmatic refocus restores the search field as first responder mid-dismiss, which

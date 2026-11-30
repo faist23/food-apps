@@ -38,6 +38,29 @@ struct HistoryView: View {
     @State private var topFoods = TopFoods()
     /// Top foods per meal filter ("all" or MealType.rawValue), computed off the main actor.
     @State private var topFoodsByFilter: [String: TopFoods] = [:]
+    /// Per-day totals for the charted nutrients, built once per load / chart-set change.
+    /// The charts used to regroup ~2,500 logs per nutrient on every body pass.
+    @State private var dayTotals: [DayTotals] = []
+
+    struct DayTotals {
+        let day: Date
+        let values: [Nutrient: Double]
+    }
+
+    /// One pass: group logs by day and total each nutrient. Sorted oldest first.
+    static func buildDayTotals(_ logs: [FoodLog], nutrients: [Nutrient], calendar: Calendar) -> [DayTotals] {
+        Dictionary(grouping: logs) { calendar.startOfDay(for: $0.timestamp) }
+            .map { day, dayLogs in
+                DayTotals(day: day, values: Dictionary(uniqueKeysWithValues: nutrients.map {
+                    ($0, totalValue(for: $0, in: dayLogs))
+                }))
+            }
+            .sorted { $0.day < $1.day }
+    }
+
+    private func rebuildDayTotals() {
+        dayTotals = Self.buildDayTotals(allLogs, nutrients: activeGoals, calendar: .current)
+    }
 
     private func computeSpotlightResults() {
         let calendar = Calendar.current
@@ -132,6 +155,10 @@ struct HistoryView: View {
             }
             .onChange(of: allLogs) { _, _ in
                 computeSpotlightResults()
+            }
+            .onChange(of: activeGoals) { _, _ in
+                // A pill toggle or goal change adds/removes a chart.
+                rebuildDayTotals()
             }
             .onChange(of: selectedMealFilter) { _, _ in
                 recomputeTopFoods()
@@ -275,6 +302,7 @@ struct HistoryView: View {
             )
             let windowLogs = (try? modelContext.fetch(windowDescriptor)) ?? []
             allLogs = windowLogs
+            rebuildDayTotals()
             oldestLogDate = allTimeOldestDate
             calculatedStreak = streak
             isLoading = false
@@ -459,32 +487,20 @@ struct HistoryView: View {
     
     private func dailyTotals(for nutrient: Nutrient) -> [(Date, Double)] {
         let calendar = Calendar.current
-        let startDate: Date
-        
+        let days: Int
         switch selectedTimeRange {
-        case .sevenDays:
-            startDate = calendar.date(byAdding: .day, value: -7, to: Date()) ?? Date()
-        case .thirtyDays:
-            startDate = calendar.date(byAdding: .day, value: -30, to: Date()) ?? Date()
-        case .ninetyDays:
-            startDate = calendar.date(byAdding: .day, value: -90, to: Date()) ?? Date()
+        case .sevenDays: days = 7
+        case .thirtyDays: days = 30
+        case .ninetyDays: days = 90
         }
-        
-        let recentLogs = allLogs.filter { $0.timestamp >= startDate }
-        
-        // Group by day
-        let grouped = Dictionary(grouping: recentLogs) { log in
-            calendar.startOfDay(for: log.timestamp)
-        }
-        
-        return grouped.map { date, logs in
-            let total = totalValue(for: nutrient, in: logs)
-            return (date, total)
-        }
-        .sorted { $0.0 < $1.0 }
+        let startDay = calendar.startOfDay(
+            for: calendar.date(byAdding: .day, value: -days, to: Date()) ?? Date())
+        return dayTotals
+            .filter { $0.day >= startDay }
+            .map { ($0.day, $0.values[nutrient] ?? 0) }
     }
     
-    private func totalValue(for nutrient: Nutrient, in logs: [FoodLog]) -> Double {
+    static func totalValue(for nutrient: Nutrient, in logs: [FoodLog]) -> Double {
         switch nutrient {
         case .calories:
             return logs.reduce(0) { $0 + $1.caloriesAtLogTime }
@@ -629,21 +645,17 @@ struct HistoryView: View {
     }
     
     private var averageCaloriesLast30Days: Int {
-        let calendar = Calendar.current
-        let thirtyDaysAgo = calendar.date(byAdding: .day, value: -30, to: Date()) ?? Date()
-        
-        let recentLogs = allLogs.filter { $0.timestamp >= thirtyDaysAgo }
-        
-        // Group by day
-        let logsByDay = Dictionary(grouping: recentLogs) { log in
-            calendar.startOfDay(for: log.timestamp)
-        }
-        
-        let daysWithLogs = logsByDay.count
-        guard daysWithLogs > 0 else { return 0 }
-        
-        let totalCalories = recentLogs.reduce(0.0) { $0 + $1.caloriesAtLogTime }
-        return Int(totalCalories / Double(daysWithLogs))
+        Self.averageCalories(dayTotals, since: Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date())
+    }
+
+    /// Average calories per logged day, from the precomputed day totals (not a regroup
+    /// of the window's logs on every body pass).
+    static func averageCalories(_ totals: [DayTotals], since start: Date, calendar: Calendar = .current) -> Int {
+        let startDay = calendar.startOfDay(for: start)
+        let days = totals.filter { $0.day >= startDay }
+        guard !days.isEmpty else { return 0 }
+        let total = days.reduce(0.0) { $0 + ($1.values[.calories] ?? 0) }
+        return Int(total / Double(days.count))
     }
     
     private var topFoodsAllTime: [(name: String, count: Int)] { topFoods.allTime }

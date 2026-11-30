@@ -29,7 +29,54 @@ struct FoodSearchView: View {
     @State private var mealSearchActor: MealSearchActor?
     // T-14: personal food history index — powers searchMyFoods() with no log cap.
     @State private var foodHistory: [FoodHistoryEntry] = []
-    
+    // Lookups for searchMyFoods(), rebuilt only when allLogs / foodHistory are reloaded —
+    // not per keystroke or per matching food (that was a linear scan of 1000 logs each).
+    @State private var lastLogByFoodID: [UUID: FoodLog] = [:]
+    @State private var lastHistoryDateByFoodID: [UUID: Date] = [:]
+    @State private var foodHistoryIsStale = false
+
+    /// History index, newest first, with each entry's food fetched in the same query
+    /// (otherwise every `entry.food` faults with its own fetch — ~800 on a real store).
+    static func foodHistoryDescriptor() -> FetchDescriptor<FoodHistoryEntry> {
+        var d = FetchDescriptor<FoodHistoryEntry>(
+            sortBy: [SortDescriptor(\FoodHistoryEntry.lastLoggedDate, order: .reverse)]
+        )
+        d.relationshipKeyPathsForPrefetching = [\.food]
+        return d
+    }
+
+    /// Most recent log per food. `logs` must be sorted newest first.
+    static func latestLogByFoodID(_ logs: [FoodLog]) -> [UUID: FoodLog] {
+        var result: [UUID: FoodLog] = [:]
+        for log in logs {
+            guard let id = log.foodItem?.id, result[id] == nil else { continue }
+            result[id] = log
+        }
+        return result
+    }
+
+    /// Most recent history date per food (entries are per food AND meal type).
+    static func latestHistoryDateByFoodID(_ entries: [FoodHistoryEntry]) -> [UUID: Date] {
+        var result: [UUID: Date] = [:]
+        for entry in entries {
+            guard let id = entry.food?.id else { continue }
+            if let existing = result[id], existing >= entry.lastLoggedDate { continue }
+            result[id] = entry.lastLoggedDate
+        }
+        return result
+    }
+
+    private func setAllLogs(_ logs: [FoodLog]) {
+        allLogs = logs
+        lastLogByFoodID = Self.latestLogByFoodID(logs)
+    }
+
+    private func reloadFoodHistory() {
+        foodHistory = (try? modelContext.fetch(Self.foodHistoryDescriptor())) ?? []
+        foodHistoryIsStale = false
+        lastHistoryDateByFoodID = Self.latestHistoryDateByFoodID(foodHistory)
+    }
+
     let mealType: MealType
     // Optional batch sink. When set, the meal-selection path delivers all chosen items
     // at once so the host can persist + reload a single time instead of once per item
@@ -125,11 +172,7 @@ struct FoodSearchView: View {
                         .onChange(of: selectedTab) { _, newTab in
                             if newTab == .myFoods {
                                 // Re-fetch in case the app-launch backfill completed after the sheet opened.
-                                foodHistory = (try? modelContext.fetch(
-                                    FetchDescriptor<FoodHistoryEntry>(
-                                        sortBy: [SortDescriptor(\FoodHistoryEntry.lastLoggedDate, order: .reverse)]
-                                    )
-                                )) ?? []
+                                reloadFoodHistory()
                             }
                             if newTab == .meals {
                                 // searchText doesn't change on tab switch, so onChange(of: searchText)
@@ -238,15 +281,11 @@ struct FoodSearchView: View {
                     sortBy: [SortDescriptor(\FoodLog.timestamp, order: .reverse)]
                 )
                 d.fetchLimit = 1000
-                allLogs = (try? modelContext.fetch(d)) ?? []
+                setAllLogs((try? modelContext.fetch(d)) ?? [])
                 rebuildGroupedMeals()
 
                 // T-14: FoodHistoryEntry — powers Recent Foods + My Foods (no cutoff).
-                foodHistory = (try? modelContext.fetch(
-                    FetchDescriptor<FoodHistoryEntry>(
-                        sortBy: [SortDescriptor(\FoodHistoryEntry.lastLoggedDate, order: .reverse)]
-                    )
-                )) ?? []
+                reloadFoodHistory()
 
                 let rd = FetchDescriptor<Recipe>(sortBy: [SortDescriptor(\Recipe.name)])
                 allRecipes = (try? modelContext.fetch(rd)) ?? []
@@ -295,7 +334,7 @@ struct FoodSearchView: View {
                     onFoodAdded(addedItem)
                     addedCount += 1
                     addedFoodIDs.insert(addedItem.foodItem.id)
-                    refreshLogs()
+                    refreshLogs(addedFoodID: addedItem.foodItem.id)
                     selectedProduct = nil
                 }
             }
@@ -329,7 +368,7 @@ struct FoodSearchView: View {
                     onFoodAdded(addedItem)
                     addedCount += 1
                     addedFoodIDs.insert(addedItem.foodItem.id)
-                    refreshLogs()
+                    refreshLogs(addedFoodID: addedItem.foodItem.id)
                     selectedProductContext = nil
                 }
             }
@@ -338,7 +377,7 @@ struct FoodSearchView: View {
                     onFoodAdded(addedItem)
                     addedCount += 1
                     addedFoodIDs.insert(addedItem.foodItem.id)
-                    refreshLogs()
+                    refreshLogs(addedFoodID: addedItem.foodItem.id)
                 }
             }
         }
@@ -367,7 +406,7 @@ struct FoodSearchView: View {
                     mealType: mealType,
                     excludedFoodIDs: addedFoodIDs,
                     onFoodQuickAdded: { foodItem in
-                        let lastLog = allLogs.first { $0.foodItem?.id == foodItem.id }
+                        let lastLog = lastLogByFoodID[foodItem.id]
                         let serving = lastLog?.servingSize ?? foodItem.defaultServing ?? foodItem.servingSizes.first
                         guard let serving else { return }
                         let addedItem = AddedFoodItem(
@@ -378,11 +417,11 @@ struct FoodSearchView: View {
                         onFoodAdded(addedItem)
                         addedCount += 1
                         addedFoodIDs.insert(addedItem.foodItem.id)
-                        refreshLogs()
+                        refreshLogs(addedFoodID: addedItem.foodItem.id)
                     },
                     onFoodSelected: { foodItem in
                         // Find the most recent log entry for this food item
-                        let mostRecentLog = allLogs.first { $0.foodItem?.id == foodItem.id }
+                        let mostRecentLog = lastLogByFoodID[foodItem.id]
                         _ = mostRecentLog?.quantity ?? 1.0
                         
                         let servingSizeString: String
@@ -568,7 +607,7 @@ struct FoodSearchView: View {
             searchText: searchText,
             mealType: mealType,
             onFoodQuickAdded: { foodItem in
-                let lastLog = allLogs.first { $0.foodItem?.id == foodItem.id }
+                let lastLog = lastLogByFoodID[foodItem.id]
                 let serving = lastLog?.servingSize ?? foodItem.defaultServing ?? foodItem.servingSizes.first
                 guard let serving else { return }
                 let addedItem = AddedFoodItem(
@@ -579,11 +618,11 @@ struct FoodSearchView: View {
                 onFoodAdded(addedItem)
                 addedCount += 1
                 addedFoodIDs.insert(addedItem.foodItem.id)
-                refreshLogs()
+                refreshLogs(addedFoodID: addedItem.foodItem.id)
             },
             onFoodSelected: { foodItem in
                 // Find the most recent log entry for this food item to get the last used serving
-                let mostRecentLog = allLogs.first { $0.foodItem?.id == foodItem.id }
+                let mostRecentLog = lastLogByFoodID[foodItem.id]
                 
                 // Convert FoodItem to ProductInfo for the serving picker
                 // Use the most recent quantity if available
@@ -806,7 +845,7 @@ struct FoodSearchView: View {
         onFoodAdded(addedItem)
         addedCount += 1
         addedFoodIDs.insert(addedItem.foodItem.id)
-        refreshLogs()
+        refreshLogs(addedFoodID: addedItem.foodItem.id)
         selectedRecipeForLog = nil
     }
 
@@ -1199,23 +1238,50 @@ struct FoodSearchView: View {
         onFoodAdded(addedItem)
         addedCount += 1
         addedFoodIDs.insert(addedItem.foodItem.id)
-        refreshLogs()
+        refreshLogs(addedFoodID: addedItem.foodItem.id)
     }
 
-    private func refreshLogs() {
-        var d = FetchDescriptor<FoodLog>(sortBy: [SortDescriptor(\FoodLog.timestamp, order: .reverse)])
-        d.fetchLimit = 1000
-        allLogs = (try? modelContext.fetch(d)) ?? []
+    /// After an add: merge the just-logged food's newest logs into `allLogs` instead of
+    /// re-fetching 1000 logs and the whole history index on the main thread (~0.25 s on a
+    /// real store, measured). The history index is updated by the host's deferred commit,
+    /// so it's reloaded lazily on the next search / My Foods visit.
+    private func refreshLogs(addedFoodID: UUID) {
+        var d = FetchDescriptor<FoodLog>(
+            predicate: #Predicate { $0.foodItem?.id == addedFoodID },
+            sortBy: [SortDescriptor(\FoodLog.timestamp, order: .reverse)]
+        )
+        d.fetchLimit = 5
+        let newest = (try? modelContext.fetch(d)) ?? []
+        guard !newest.isEmpty else {
+            // Not visible yet (shouldn't happen: the host inserts synchronously) — full reload.
+            var all = FetchDescriptor<FoodLog>(sortBy: [SortDescriptor(\FoodLog.timestamp, order: .reverse)])
+            all.fetchLimit = 1000
+            setAllLogs((try? modelContext.fetch(all)) ?? [])
+            rebuildGroupedMeals()
+            reloadFoodHistory()
+            return
+        }
+        allLogs = Self.merging(newest, into: allLogs, limit: 1000)
+        lastLogByFoodID[addedFoodID] = newest[0]
+        if lastHistoryDateByFoodID[addedFoodID].map({ $0 < newest[0].timestamp }) ?? true {
+            lastHistoryDateByFoodID[addedFoodID] = newest[0].timestamp
+        }
+        foodHistoryIsStale = true
+        if selectedTab == .myFoods { reloadFoodHistory() }
         rebuildGroupedMeals()
-        // Refresh the history index to reflect the food just logged.
-        foodHistory = (try? modelContext.fetch(
-            FetchDescriptor<FoodHistoryEntry>(
-                sortBy: [SortDescriptor(\FoodHistoryEntry.lastLoggedDate, order: .reverse)]
-            )
-        )) ?? []
+    }
+
+    /// Adds `newLogs` to `logs` (both newest first), skipping ones already present,
+    /// keeping newest-first order and at most `limit` entries.
+    static func merging(_ newLogs: [FoodLog], into logs: [FoodLog], limit: Int) -> [FoodLog] {
+        let known = Set(logs.map(\.id))
+        let added = newLogs.filter { !known.contains($0.id) }
+        guard !added.isEmpty else { return logs }
+        return Array((logs + added).sorted { $0.timestamp > $1.timestamp }.prefix(limit))
     }
 
     private func searchMyFoods(query: String) -> [ProductInfo] {
+        if foodHistoryIsStale { reloadFoodHistory() }
         // T-14: Use FoodHistoryEntry for the food list when the backfill index is populated —
         // no 1000-entry cap, so foods logged 6+ months ago appear in results.
         // Fall back to allLogs (capped at 1000) when foodHistory is empty, which happens on
@@ -1250,11 +1316,10 @@ struct FoodSearchView: View {
         // Convert to ProductInfo.
         return matchingFoods.map { foodItem in
             // Last-used date comes from FoodHistoryEntry (no allLogs scan needed).
-            let lastUsedDate = foodHistory.first { $0.food?.id == foodItem.id }?.lastLoggedDate
-                           ?? allLogs.first { $0.foodItem?.id == foodItem.id }?.timestamp
             // Most recent log for serving/calorie display accuracy (top-1000 only; falls back
             // to foodItem.nutrition for older history — correct for all display paths).
-            let mostRecentLog = allLogs.first { $0.foodItem?.id == foodItem.id }
+            let mostRecentLog = lastLogByFoodID[foodItem.id]
+            let lastUsedDate = lastHistoryDateByFoodID[foodItem.id] ?? mostRecentLog?.timestamp
             
             // Use the actual logged values from most recent log for display accuracy
             let actualCalories = mostRecentLog?.caloriesAtLogTime ?? foodItem.calories
@@ -1405,7 +1470,7 @@ struct FoodSearchView: View {
             print("✅ Found existing food item for \(product.code), using saved version with edits")
             
             // Find the most recent log entry for this food item to get the last used serving and portion
-            let mostRecentLog = allLogs.first { $0.foodItem?.id == existingFood.id }
+            let mostRecentLog = lastLogByFoodID[existingFood.id]
             
             print("🔍 Most recent log found: \(mostRecentLog != nil)")
             print("🔍 ServingSize: \(mostRecentLog?.servingSize?.label ?? "nil")")
@@ -2106,47 +2171,58 @@ struct RecentFoodsForMealView: View {
     let onFoodQuickAdded: (FoodItem) -> Void
     let onFoodSelected: (FoodItem) -> Void
 
-    private var lastUsedDates: [UUID: Date] {
-        var result: [UUID: Date] = [:]
-        for log in allLogs {
-            guard let food = log.foodItem, result[food.id] == nil else { continue }
-            result[food.id] = log.timestamp
-        }
-        return result
+    /// The Recent list and each row's last log, built in ONE pass over `allLogs`.
+    /// Computed once per body evaluation — rows read from the result instead of
+    /// rebuilding per-food dictionaries (that was ~20k log reads per draw on device).
+    struct Summary {
+        let foods: [FoodItem]
+        let lastLogs: [UUID: FoodLog]
     }
 
-    private var lastLogs: [UUID: FoodLog] {
-        var result: [UUID: FoodLog] = [:]
-        for log in allLogs {
-            guard let food = log.foodItem, result[food.id] == nil else { continue }
-            result[food.id] = log
-        }
-        return result
-    }
+    /// Top `limit` most-frequently logged foods for `mealType`, excluding foods
+    /// already logged today for that meal and `excludedFoodIDs`. `logs` must be sorted
+    /// newest first, so the first log seen per food is its last log.
+    static func summarize(
+        logs: [FoodLog],
+        mealType: MealType,
+        excludedFoodIDs: Set<UUID>,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        limit: Int = 8
+    ) -> Summary {
+        var lastLogs: [UUID: FoodLog] = [:]
+        var freq: [UUID: (food: FoodItem, count: Int, firstSeen: Int)] = [:]
+        var excluded = excludedFoodIDs
+        let startOfToday = calendar.startOfDay(for: now)
+        let startOfTomorrow = calendar.date(byAdding: .day, value: 1, to: startOfToday) ?? now
 
-    /// Top 8 most-frequently logged foods for this meal type, excluding foods
-    /// already logged today and foods added in this Add Food session.
-    private var recentFoods: [FoodItem] {
-        let todaysFoodIDs = excludedFoodIDs.union(
-            allLogs
-                .filter { Calendar.current.isDate($0.timestamp, inSameDayAs: Date()) && $0.mealType == mealType }
-                .compactMap { $0.foodItem?.id }
-        )
-
-        var freq: [UUID: (food: FoodItem, count: Int)] = [:]
-        for log in allLogs where log.mealType == mealType {
+        for (index, log) in logs.enumerated() {
             guard let food = log.foodItem else { continue }
-            freq[food.id] = (food, (freq[food.id]?.count ?? 0) + 1)
+            let id = food.id
+            if lastLogs[id] == nil { lastLogs[id] = log }
+            guard log.mealType == mealType else { continue }
+            if log.timestamp >= startOfToday && log.timestamp < startOfTomorrow {
+                excluded.insert(id)
+            }
+            if let entry = freq[id] {
+                freq[id] = (food, entry.count + 1, entry.firstSeen)
+            } else {
+                freq[id] = (food, 1, index)
+            }
         }
 
-        return freq.values
-            .filter { !todaysFoodIDs.contains($0.food.id) }
-            .sorted { $0.count > $1.count }
-            .prefix(8)
+        let foods = freq.values
+            .filter { !excluded.contains($0.food.id) }
+            // Ties break by recency so the order is stable between draws.
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.firstSeen < $1.firstSeen }
+            .prefix(limit)
             .map { $0.food }
+        return Summary(foods: foods, lastLogs: lastLogs)
     }
 
     var body: some View {
+        let summary = Self.summarize(logs: allLogs, mealType: mealType, excludedFoodIDs: excludedFoodIDs)
+        let recentFoods = summary.foods
         Group {
             if recentFoods.isEmpty {
                 ContentUnavailableView {
@@ -2167,10 +2243,10 @@ struct RecentFoodsForMealView: View {
                             ForEach(recentFoods, id: \.id) { foodItem in
                                 FoodItemRow(
                                     foodItem: foodItem,
-                                    lastUsed: lastUsedDates[foodItem.id],
+                                    lastUsed: summary.lastLogs[foodItem.id]?.timestamp,
                                     onTap: { onFoodSelected(foodItem) },
                                     onQuickAdd: { onFoodQuickAdded(foodItem) },
-                                    lastLog: lastLogs[foodItem.id]
+                                    lastLog: summary.lastLogs[foodItem.id]
                                 )
                             }
                         }

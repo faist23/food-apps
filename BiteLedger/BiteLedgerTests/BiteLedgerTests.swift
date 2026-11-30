@@ -2332,3 +2332,146 @@ final class IngredientWeightMatchingTests: XCTestCase {
         XCTAssertFalse(weightUnitNeedsKnownWeight(unit: "g", food: food))
     }
 }
+
+// MARK: - Add Food lookups (perf: built once instead of per row / per match)
+
+@MainActor
+final class AddFoodLookupTests: XCTestCase {
+
+    private var container: ModelContainer!
+    private var context: ModelContext { container.mainContext }
+
+    override func setUpWithError() throws {
+        let schema = Schema(BiteLedgerSchemaV4.models)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        container = try ModelContainer(for: schema, configurations: [config])
+    }
+
+    override func tearDown() { container = nil }
+
+    private let calendar = Calendar(identifier: .gregorian)
+    private let now = Date(timeIntervalSince1970: 1_780_000_000)
+    private func daysAgo(_ n: Int, hour: Int = 9) -> Date {
+        let day = calendar.date(byAdding: .day, value: -n, to: calendar.startOfDay(for: now))!
+        return calendar.date(byAdding: .hour, value: hour, to: day)!
+    }
+
+    private func food(_ name: String) -> FoodItem {
+        let f = FoodItem(name: name, source: "Manual", nutritionMode: .per100g,
+                         calories: 100, protein: 1, carbs: 1, fat: 1)
+        let s = ServingSize(label: "1 serving", gramWeight: 100, isDefault: true, sortOrder: 0)
+        context.insert(f); context.insert(s)
+        s.foodItem = f
+        f.servingSizes.append(s)
+        return f
+    }
+
+    private func log(_ f: FoodItem, _ meal: MealType, at date: Date) -> FoodLog {
+        let l = FoodLog.create(mealType: meal, quantity: 1, food: f, serving: f.servingSizes[0])
+        l.timestamp = date
+        context.insert(l)
+        return l
+    }
+
+    func testSummarize_ranksByFrequency_excludesToday_andKeepsLastLogs() throws {
+        let oats = food("Oats"), eggs = food("Eggs"), toast = food("Toast"), soup = food("Soup")
+        let eggsLatest = log(eggs, .breakfast, at: daysAgo(1))
+        _ = log(eggs, .breakfast, at: daysAgo(2))
+        _ = log(eggs, .breakfast, at: daysAgo(3))
+        _ = log(oats, .breakfast, at: daysAgo(4))
+        _ = log(oats, .breakfast, at: daysAgo(5))
+        _ = log(toast, .breakfast, at: daysAgo(0))   // logged today → excluded
+        _ = log(toast, .breakfast, at: daysAgo(6))
+        let soupLunch = log(soup, .lunch, at: daysAgo(0))  // other meal → not ranked
+        try context.save()
+        let logs = try context.fetch(FetchDescriptor<FoodLog>(sortBy: [SortDescriptor(\.timestamp, order: .reverse)]))
+
+        let summary = RecentFoodsForMealView.summarize(
+            logs: logs, mealType: .breakfast, excludedFoodIDs: [], now: now, calendar: calendar)
+
+        XCTAssertEqual(summary.foods.map(\.name), ["Eggs", "Oats"])
+        XCTAssertTrue(summary.lastLogs[eggs.id] === eggsLatest)
+        XCTAssertTrue(summary.lastLogs[soup.id] === soupLunch, "last logs cover every meal")
+
+        let excluding = RecentFoodsForMealView.summarize(
+            logs: logs, mealType: .breakfast, excludedFoodIDs: [eggs.id], now: now, calendar: calendar)
+        XCTAssertEqual(excluding.foods.map(\.name), ["Oats"])
+    }
+
+    func testSummarize_breaksTiesByRecency_andRespectsLimit() throws {
+        let names = ["A", "B", "C"]
+        let foods = names.map(food)
+        for (i, f) in foods.enumerated() { _ = log(f, .dinner, at: daysAgo(i + 1)) }
+        try context.save()
+        let logs = try context.fetch(FetchDescriptor<FoodLog>(sortBy: [SortDescriptor(\.timestamp, order: .reverse)]))
+
+        let summary = RecentFoodsForMealView.summarize(
+            logs: logs, mealType: .dinner, excludedFoodIDs: [], now: now, calendar: calendar, limit: 2)
+        XCTAssertEqual(summary.foods.map(\.name), ["A", "B"])
+    }
+
+    func testLatestLogByFoodID_keepsNewestLogPerFood() throws {
+        let a = food("A"), b = food("B")
+        let aNew = log(a, .lunch, at: daysAgo(1))
+        _ = log(a, .lunch, at: daysAgo(3))
+        let bOnly = log(b, .snack, at: daysAgo(2))
+        try context.save()
+        let logs = try context.fetch(FetchDescriptor<FoodLog>(sortBy: [SortDescriptor(\.timestamp, order: .reverse)]))
+
+        let map = FoodSearchView.latestLogByFoodID(logs)
+        XCTAssertEqual(map.count, 2)
+        XCTAssertTrue(map[a.id] === aNew)
+        XCTAssertTrue(map[b.id] === bOnly)
+    }
+
+    func testLatestHistoryDate_takesNewestAcrossMealTypes_withPrefetchedFood() throws {
+        let a = food("A")
+        let breakfast = FoodHistoryEntry(food: a, mealType: .breakfast)
+        breakfast.lastLoggedDate = daysAgo(5)
+        let dinner = FoodHistoryEntry(food: a, mealType: .dinner)
+        dinner.lastLoggedDate = daysAgo(1)
+        context.insert(breakfast); context.insert(dinner)
+        try context.save()
+
+        let entries = try context.fetch(FoodSearchView.foodHistoryDescriptor())
+        XCTAssertEqual(entries.first?.lastLoggedDate, daysAgo(1), "newest first")
+        XCTAssertEqual(FoodSearchView.latestHistoryDateByFoodID(entries)[a.id], daysAgo(1))
+    }
+
+    func testMerging_insertsNewLogsInOrder_skipsDuplicates_andCaps() throws {
+        let a = food("A")
+        let l3 = log(a, .lunch, at: daysAgo(3))
+        let l1 = log(a, .lunch, at: daysAgo(1))
+        let past = log(a, .lunch, at: daysAgo(2))      // logged onto a past day
+        let today = log(a, .lunch, at: daysAgo(0))
+        try context.save()
+
+        let merged = FoodSearchView.merging([today, past, l1], into: [l1, l3], limit: 10)
+        XCTAssertEqual(merged.map(\.timestamp), [today, l1, past, l3].map(\.timestamp))
+
+        let capped = FoodSearchView.merging([today], into: [l1, l3], limit: 2)
+        XCTAssertEqual(capped.map(\.timestamp), [today, l1].map(\.timestamp))
+
+        let unchanged = FoodSearchView.merging([l1], into: [l1, l3], limit: 10)
+        XCTAssertEqual(unchanged.count, 2)
+    }
+
+    func testHistoryDayTotals_groupsByDay_perNutrient() throws {
+        let a = food("A")   // 100 cal, 1 g protein per log
+        _ = log(a, .breakfast, at: daysAgo(1, hour: 8))
+        _ = log(a, .dinner, at: daysAgo(1, hour: 19))
+        _ = log(a, .lunch, at: daysAgo(0, hour: 12))
+        try context.save()
+        let logs = try context.fetch(FetchDescriptor<FoodLog>())
+
+        let totals = HistoryView.buildDayTotals(logs, nutrients: [.calories, .protein], calendar: calendar)
+        XCTAssertEqual(totals.map(\.day), [daysAgo(1, hour: 0), daysAgo(0, hour: 0)])
+        XCTAssertEqual(totals[0].values[.calories] ?? -1, 200, accuracy: 0.001)
+        XCTAssertEqual(totals[0].values[.protein] ?? -1, 2, accuracy: 0.001)
+        XCTAssertEqual(totals[1].values[.calories] ?? -1, 100, accuracy: 0.001)
+        XCTAssertNil(totals[0].values[.fat], "only requested nutrients are totalled")
+        XCTAssertEqual(HistoryView.averageCalories(totals, since: daysAgo(1, hour: 15), calendar: calendar), 150)
+        XCTAssertEqual(HistoryView.averageCalories(totals, since: daysAgo(0, hour: 15), calendar: calendar), 100)
+        XCTAssertEqual(HistoryView.averageCalories([], since: daysAgo(30), calendar: calendar), 0)
+    }
+}
