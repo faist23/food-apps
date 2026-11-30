@@ -194,7 +194,7 @@ struct SettingsView: View {
             // Create default preferences
             let newPrefs = UserPreferences()
             modelContext.insert(newPrefs)
-            try? modelContext.save()
+            modelContext.saveOrLog()
         }
     }
     
@@ -203,7 +203,7 @@ struct SettingsView: View {
             prefs.pinnedNutrient = pinnedNutrient?.rawValue
             prefs.showMacroBalanceTile = showMacroBalance
             prefs.goals = goals
-            try? modelContext.save()
+            modelContext.saveOrLog()
         } else {
             let newPrefs = UserPreferences(
                 pinnedNutrient: pinnedNutrient?.rawValue,
@@ -211,7 +211,7 @@ struct SettingsView: View {
             )
             newPrefs.goals = goals
             modelContext.insert(newPrefs)
-            try? modelContext.save()
+            modelContext.saveOrLog()
         }
     }
     
@@ -240,7 +240,7 @@ struct SettingsView: View {
                     }
                 }
 
-                try? ctx.save()
+                ctx.saveOrLog()
                 return (updated, skipped)
             }.value
 

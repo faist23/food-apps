@@ -362,7 +362,7 @@ public struct BackupService {
                 // Delete recipe ingredients first (no cascade from Recipe to RecipeIngredient for ingredients)
                 if let ingredients = try? ctx.fetch(FetchDescriptor<RecipeIngredient>()) {
                     for i in ingredients { ctx.delete(i) }
-                    try? ctx.save()
+                    ctx.saveOrLog()
                 }
                 // Nullify MealPlanMealItem.recipe before deleting Recipes.
                 // MealPlanMealItem has no declared inverse on Recipe, so SwiftData cannot
@@ -370,7 +370,7 @@ public struct BackupService {
                 // meal planner open.
                 if let items = try? ctx.fetch(FetchDescriptor<MealPlanMealItem>()) {
                     for item in items { item.recipe = nil }
-                    try? ctx.save()
+                    ctx.saveOrLog()
                 }
                 // Delete recipes and their local images
                 if let recipes = try? ctx.fetch(FetchDescriptor<Recipe>()) {
@@ -380,7 +380,7 @@ public struct BackupService {
                         }
                         ctx.delete(r)
                     }
-                    try? ctx.save()
+                    ctx.saveOrLog()
                 }
                 return
             }
@@ -388,7 +388,7 @@ public struct BackupService {
             // Delete food logs
             if let logs = try? ctx.fetch(FetchDescriptor<FoodLog>()) {
                 for log in logs { ctx.delete(log) }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
 
             if scope == .logsOnly { return }
@@ -399,38 +399,38 @@ public struct BackupService {
             // auto-nullify — skipping causes "model instance was invalidated".
             if let ingredients = try? ctx.fetch(FetchDescriptor<RecipeIngredient>()) {
                 for ing in ingredients { ing.servingSize = nil }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
             if let entries = try? ctx.fetch(FetchDescriptor<MealPlanEntry>()) {
                 for entry in entries { entry.servingSize = nil }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
             if let items = try? ctx.fetch(FetchDescriptor<MealPlanMealItem>()) {
                 for item in items { item.servingSize = nil }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
 
             // Delete serving sizes
             if let servings = try? ctx.fetch(FetchDescriptor<ServingSize>()) {
                 for s in servings { ctx.delete(s) }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
 
             // Nullify MealPlanEntry.foodItem and MealPlanMealItem.foodItem before deleting FoodItems.
             // No declared inverse on FoodItem — same pattern as ServingSize above.
             if let entries = try? ctx.fetch(FetchDescriptor<MealPlanEntry>()) {
                 for entry in entries { entry.foodItem = nil }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
             if let items = try? ctx.fetch(FetchDescriptor<MealPlanMealItem>()) {
                 for item in items { item.foodItem = nil }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
 
             // Delete food items
             if let foods = try? ctx.fetch(FetchDescriptor<FoodItem>()) {
                 for f in foods { ctx.delete(f) }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
 
             if scope == .allFoodData { return }
@@ -438,18 +438,18 @@ public struct BackupService {
             // Delete recipe ingredients
             if let ingredients = try? ctx.fetch(FetchDescriptor<RecipeIngredient>()) {
                 for i in ingredients { ctx.delete(i) }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
 
             // Nullify MealPlanEntry.recipe and MealPlanMealItem.recipe before deleting Recipes.
             // No declared inverse on Recipe — same pattern as ServingSize above.
             if let entries = try? ctx.fetch(FetchDescriptor<MealPlanEntry>()) {
                 for entry in entries { entry.recipe = nil }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
             if let items = try? ctx.fetch(FetchDescriptor<MealPlanMealItem>()) {
                 for item in items { item.recipe = nil }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
 
             // Delete recipes and their local images
@@ -460,7 +460,7 @@ public struct BackupService {
                     }
                     ctx.delete(r)
                 }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
 
             // Delete V4 meal cluster records. MealPlanMealItem is cascade-deleted by
@@ -468,15 +468,15 @@ public struct BackupService {
             // itself is explicitly deleted (no other scope triggers this).
             if let mealItems = try? ctx.fetch(FetchDescriptor<MealPlanMealItem>()) {
                 for item in mealItems { ctx.delete(item) }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
             if let meals = try? ctx.fetch(FetchDescriptor<MealPlanMeal>()) {
                 for meal in meals { ctx.delete(meal) }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
             if let plans = try? ctx.fetch(FetchDescriptor<MealPlan>()) {
                 for plan in plans { ctx.delete(plan) }
-                try? ctx.save()
+                ctx.saveOrLog()
             }
         }.value
 
@@ -484,7 +484,7 @@ public struct BackupService {
         if let prefs = (try? context.fetch(FetchDescriptor<UserPreferences>()))?.first {
             prefs.cachedStreak = 0
             prefs.streakCachedDate = nil
-            try? context.save()
+            context.saveOrLog()
         }
     }
 

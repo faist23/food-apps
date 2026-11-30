@@ -161,7 +161,7 @@ struct HistoryView: View {
         // Mark the week as shared on UserPreferences
         if let prefs = preferences.first {
             prefs.lastShareCardGeneratedWeek = weekStart
-            try? modelContext.save()
+            modelContext.saveOrLog()
         }
 
         shareItems = [image]
@@ -254,7 +254,7 @@ struct HistoryView: View {
             // --- Streak (shared with TodayView; verifies the cache before trusting it) ---
             let streak = StreakCalculator.currentStreak(prefs: prefs, context: modelContext)
             if modelContext.hasChanges {
-                try? modelContext.save()
+                modelContext.saveOrLog()
             }
 
             // --- Oldest log date (1-row fetch) ---

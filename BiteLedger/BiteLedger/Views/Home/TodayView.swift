@@ -184,7 +184,7 @@ struct TodayView: View {
                 FoodLogEditView(log: log, foodItem: foodItem) { updatedLog in
                     log.quantity = updatedLog.quantity
                     log.servingSize = updatedLog.servingSize
-                    try? modelContext.save()
+                    modelContext.saveOrLog()
                     loadLogsForSelectedDate()
                 }
             }
@@ -312,7 +312,7 @@ struct TodayView: View {
                     )?.id
                 }
             }
-            try? modelContext.save()
+            modelContext.saveOrLog()
             loadSevenDayLogs()
             loadStreak()
         }
@@ -387,7 +387,7 @@ struct TodayView: View {
         Task {
             currentStreak = StreakCalculator.currentStreak(prefs: preferences, context: modelContext)
             if modelContext.hasChanges {
-                try? modelContext.save()
+                modelContext.saveOrLog()
             }
         }
     }
@@ -402,7 +402,7 @@ struct TodayView: View {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         withAnimation { streakMilestoneToast = milestone }
         preferences?.lastCelebratedMilestone = milestone
-        try? modelContext.save()
+        modelContext.saveOrLog()
 
         Task {
             try? await Task.sleep(for: .seconds(2))
@@ -420,14 +420,14 @@ struct TodayView: View {
                 // Create default preferences
                 let newPreferences = UserPreferences()
                 modelContext.insert(newPreferences)
-                try? modelContext.save()
+                modelContext.saveOrLog()
                 preferences = newPreferences
             }
         } catch {
             print("Error loading preferences: \(error)")
             let newPreferences = UserPreferences()
             modelContext.insert(newPreferences)
-            try? modelContext.save()
+            modelContext.saveOrLog()
             preferences = newPreferences
         }
     }
@@ -478,7 +478,7 @@ struct TodayView: View {
                     : "\(skipped) of \(yesterdayLogs.count) items couldn't be copied — their foods have been deleted."
             }
             
-            try? modelContext.save()
+            modelContext.saveOrLog()
             loadLogsForSelectedDate()
             // StreakCalculator re-verifies the cache, so no need to invalidate it
             // (which would force a full day-by-day walk).
@@ -608,7 +608,7 @@ struct TodayView: View {
                     onEditLog: { editingLog = $0 },
                     onDeleteLog: { log in
                         modelContext.delete(log)
-                        try? modelContext.save()
+                        modelContext.saveOrLog()
                         loadLogsForSelectedDate()
                         // Deleting today's last log un-counts today: roll the cache back
                         // to yesterday so the next first log extends it correctly.

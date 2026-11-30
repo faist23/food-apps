@@ -744,7 +744,7 @@ struct FoodItemEditorView: View {
         modelContext.insert(newServingSize)
         foodItem.servingSizes.append(newServingSize)
         
-        try? modelContext.save()
+        modelContext.saveOrLog()
         
         showingAddPortion = false
         clearNewPortionFields()
@@ -921,7 +921,7 @@ struct FoodItemEditorView: View {
         }
 
         // Save changes
-        try? modelContext.save()
+        modelContext.saveOrLog()
         dismiss()
     }
 }

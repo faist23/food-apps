@@ -549,7 +549,7 @@ struct NutritionEnrichmentView: View {
             default: break
             }
         }
-        try? modelContext.save()
+        modelContext.saveOrLog()
         onEnriched()
         dismiss()
     }

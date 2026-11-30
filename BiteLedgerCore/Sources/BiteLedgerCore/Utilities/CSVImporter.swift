@@ -1610,7 +1610,7 @@ public struct CSVImporter {
             }
         }
         
-        try? context.save()
+        context.saveOrLog()
         print("✅ Backfill complete")
     }
     

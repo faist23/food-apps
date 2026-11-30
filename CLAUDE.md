@@ -116,6 +116,11 @@ validation. Fetch by an ID/date predicate and filter enums in memory
 (see `FoodHistoryEntry.entries(forFoodID:mealType:in:)`). Never wrap such fetches in a
 silent `try?` that turns a thrown error into a no-op.
 
+**Saving:** use `context.saveOrLog()` (`BiteLedgerCore/Utilities/ModelContext+SaveOrLog.swift`),
+never `try? context.save()` — it logs failures with the call site (subsystem
+`com.ridepro.biteledger`, category `persistence`). Use `try context.save()` where the caller
+should react to the error.
+
 **Run unit tests on an iOS 26.0 simulator as well as the newest one** — `name=iPhone 17`
 resolves to the newest runtime and will not catch iOS 26-only failures.
 

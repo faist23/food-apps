@@ -850,7 +850,7 @@ struct FoodSearchView: View {
 
         modelContext.insert(food)
         modelContext.insert(serving)
-        try? modelContext.save()
+        modelContext.saveOrLog()
 
         return (food, serving)
     }
