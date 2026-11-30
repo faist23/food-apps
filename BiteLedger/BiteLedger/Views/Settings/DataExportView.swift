@@ -13,9 +13,13 @@ struct DataExportView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     
-    @Query(sort: \FoodLog.timestamp, order: .reverse) private var allLogs: [FoodLog]
-    @Query(sort: \FoodItem.name) private var allFoods: [FoodItem]
-    @Query(sort: \Recipe.dateAdded) private var allRecipes: [Recipe]
+    // Counts only — the screen used to @Query every log, food and recipe on open just to
+    // show these numbers. Data is fetched when the user actually exports.
+    @State private var logCount = 0
+    @State private var foodCount = 0
+    @State private var servingCount = 0
+    @State private var recipeCount = 0
+    @State private var filteredLogsCount = 0
     
     @State private var exportType: ExportType = .logsOnly
     @State private var exportRange: ExportRange = .all
@@ -112,7 +116,7 @@ struct DataExportView: View {
                         Image(systemName: "doc.text.fill")
                             .foregroundStyle(.orange)
                         if exportType == .complete {
-                            Text("\(allLogs.count) log entries, \(allFoods.count) foods, \(totalPortions) portions, \(totalRecipes) recipes")
+                            Text("\(logCount) log entries, \(foodCount) foods, \(servingCount) portions, \(recipeCount) recipes")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         } else {
@@ -172,39 +176,50 @@ struct DataExportView: View {
                     Text(error)
                 }
             }
+            .task { refreshCounts() }
+            .onChange(of: exportRange) { _, _ in refreshFilteredCount() }
+            .onChange(of: startDate) { _, _ in refreshFilteredCount() }
+            .onChange(of: endDate) { _, _ in refreshFilteredCount() }
         }
     }
-    
-    private var filteredLogsCount: Int {
-        getFilteredLogs().count
-    }
-    
-    private var totalPortions: Int {
-        allFoods.reduce(0) { $0 + $1.servingSizes.count }
+
+    /// COUNT queries — no model objects are loaded.
+    private func refreshCounts() {
+        logCount = (try? modelContext.fetchCount(FetchDescriptor<FoodLog>())) ?? 0
+        foodCount = (try? modelContext.fetchCount(FetchDescriptor<FoodItem>())) ?? 0
+        servingCount = (try? modelContext.fetchCount(FetchDescriptor<ServingSize>())) ?? 0
+        recipeCount = (try? modelContext.fetchCount(FetchDescriptor<Recipe>())) ?? 0
+        refreshFilteredCount()
     }
 
-    private var totalRecipes: Int { allRecipes.count }
+    private func refreshFilteredCount() {
+        filteredLogsCount = (try? modelContext.fetchCount(filteredLogsDescriptor())) ?? 0
+    }
     
-    private func getFilteredLogs() -> [FoodLog] {
+    /// Logs in the selected export range, newest first — filtered in SQL.
+    private func filteredLogsDescriptor() -> FetchDescriptor<FoodLog> {
         let calendar = Calendar.current
         let now = Date()
-        
+        let sort = [SortDescriptor(\FoodLog.timestamp, order: .reverse)]
+
         switch exportRange {
         case .all:
-            return allLogs
-        case .lastWeek:
-            let weekAgo = calendar.date(byAdding: .day, value: -7, to: now) ?? now
-            return allLogs.filter { $0.timestamp >= weekAgo }
-        case .lastMonth:
-            let monthAgo = calendar.date(byAdding: .day, value: -30, to: now) ?? now
-            return allLogs.filter { $0.timestamp >= monthAgo }
-        case .lastThreeMonths:
-            let threeMonthsAgo = calendar.date(byAdding: .month, value: -3, to: now) ?? now
-            return allLogs.filter { $0.timestamp >= threeMonthsAgo }
+            return FetchDescriptor<FoodLog>(sortBy: sort)
+        case .lastWeek, .lastMonth, .lastThreeMonths:
+            let since: Date
+            switch exportRange {
+            case .lastWeek:  since = calendar.date(byAdding: .day, value: -7, to: now) ?? now
+            case .lastMonth: since = calendar.date(byAdding: .day, value: -30, to: now) ?? now
+            default:         since = calendar.date(byAdding: .month, value: -3, to: now) ?? now
+            }
+            return FetchDescriptor<FoodLog>(predicate: #Predicate { $0.timestamp >= since }, sortBy: sort)
         case .custom:
             let startOfDay = calendar.startOfDay(for: startDate)
             let endOfDay = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: endDate)) ?? endDate
-            return allLogs.filter { $0.timestamp >= startOfDay && $0.timestamp < endOfDay }
+            return FetchDescriptor<FoodLog>(
+                predicate: #Predicate { $0.timestamp >= startOfDay && $0.timestamp < endOfDay },
+                sortBy: sort
+            )
         }
     }
     
@@ -254,8 +269,9 @@ struct DataExportView: View {
 
                     fileURLs = urls
                 } else {
-                    let logs = getFilteredLogs()
-                    let csvString = CSVExporter.exportLogs(logs)
+                    let csvString = try await MainActor.run {
+                        CSVExporter.exportLogs(try modelContext.fetch(filteredLogsDescriptor()))
+                    }
                     let tempURL = FileManager.default.temporaryDirectory
                         .appendingPathComponent("BiteLedger_logs_\(Int(Date().timeIntervalSince1970)).csv")
                     try csvString.write(to: tempURL, atomically: true, encoding: .utf8)

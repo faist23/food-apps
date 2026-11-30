@@ -14,9 +14,11 @@ import UniformTypeIdentifiers
 struct BackupRestoreView: View {
     @Environment(\.modelContext) private var modelContext
     @Query private var preferences: [UserPreferences]
-    @Query private var allLogs: [FoodLog]
-    @Query private var allFoods: [FoodItem]
-    @Query private var allRecipes: [Recipe]
+    // Counts only — the screen used to @Query every log, food and recipe on open just to
+    // show these numbers. Refreshed on appear and after a restore or reset.
+    @State private var logCount = 0
+    @State private var foodCount = 0
+    @State private var recipeCount = 0
 
     // Backup
     @State private var isExporting = false
@@ -44,14 +46,14 @@ struct BackupRestoreView: View {
     @State private var showingError = false
 
     private var storeIsEmpty: Bool {
-        allLogs.isEmpty && allFoods.isEmpty && allRecipes.isEmpty
+        logCount == 0 && foodCount == 0 && recipeCount == 0
     }
 
     private var storeSummary: String {
         var parts: [String] = []
-        if !allLogs.isEmpty { parts.append("\(allLogs.count) logs") }
-        if !allFoods.isEmpty { parts.append("\(allFoods.count) foods") }
-        if !allRecipes.isEmpty { parts.append("\(allRecipes.count) recipes") }
+        if logCount > 0 { parts.append("\(logCount) logs") }
+        if foodCount > 0 { parts.append("\(foodCount) foods") }
+        if recipeCount > 0 { parts.append("\(recipeCount) recipes") }
         return parts.isEmpty ? "Nothing to back up" : parts.joined(separator: ", ")
     }
 
@@ -67,13 +69,13 @@ struct BackupRestoreView: View {
     private var resetConfirmationMessage: String {
         switch resetScope {
         case .logsOnly:
-            return "Permanently delete all \(allLogs.count) food logs? Your food items and recipes will remain."
+            return "Permanently delete all \(logCount) food logs? Your food items and recipes will remain."
         case .allFoodData:
             return "Permanently delete all food logs and food items? Your recipes will remain."
         case .recipesOnly:
-            return "Permanently delete all \(allRecipes.count) recipes and their ingredients? Your food logs will remain."
+            return "Permanently delete all \(recipeCount) recipes and their ingredients? Your food logs will remain."
         case .everything:
-            return "Permanently delete all \(allLogs.count) food logs, all food items, and all \(allRecipes.count) recipes? This cannot be undone."
+            return "Permanently delete all \(logCount) food logs, all food items, and all \(recipeCount) recipes? This cannot be undone."
         }
     }
 
@@ -222,6 +224,14 @@ struct BackupRestoreView: View {
         } message: {
             if let msg = errorMessage { Text(msg) }
         }
+        .task { refreshCounts() }
+    }
+
+    /// COUNT queries — no model objects are loaded.
+    private func refreshCounts() {
+        logCount = (try? modelContext.fetchCount(FetchDescriptor<FoodLog>())) ?? 0
+        foodCount = (try? modelContext.fetchCount(FetchDescriptor<FoodItem>())) ?? 0
+        recipeCount = (try? modelContext.fetchCount(FetchDescriptor<Recipe>())) ?? 0
     }
 
     // MARK: - Helper Views
@@ -297,6 +307,7 @@ struct BackupRestoreView: View {
                 )
 
                 await MainActor.run {
+                    refreshCounts()
                     isImporting = false
                     importProgress = ""
                     resultTitle = "Restore Complete"
@@ -328,6 +339,7 @@ struct BackupRestoreView: View {
         Task {
             await BackupService.resetDatabase(scope: resetScope, context: modelContext)
             await MainActor.run {
+                refreshCounts()
                 isResetting = false
                 resultTitle = "Reset Complete"
                 resultMessage = "Your data has been deleted."
