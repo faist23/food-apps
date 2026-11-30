@@ -517,6 +517,7 @@ struct TodayView: View {
                         .minimumScaleFactor(0.8)
                 }
                 .accessibilityHint("Choose a date")
+                .layoutPriority(1)  // the date shrinks last; calories/streak give way first
 
                 Button {
                     selectedDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedDate) ?? selectedDate
@@ -709,23 +710,30 @@ struct TodayView: View {
     // MARK: - Date Formatting
 
     private var dateDisplayText: String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(selectedDate) { return "Today" }
-        if calendar.isDateInYesterday(selectedDate) { return "Yesterday" }
-        if calendar.isDateInTomorrow(selectedDate) { return "Tomorrow" }
+        Self.dateDisplayText(for: selectedDate)
+    }
 
-        let formatter = DateFormatter()
-        let currentYear = calendar.component(.year, from: Date())
-        let selectedYear = calendar.component(.year, from: selectedDate)
-        
-        // Show year if it's not the current year
-        if selectedYear != currentYear {
-            formatter.dateFormat = "EEE, MMM d, yyyy"
-        } else {
-            formatter.dateFormat = "EEE, MMM d"
+    /// Pinned-header date. Another year drops the weekday ("Dec 13, 2017"): with the
+    /// weekday, "Wed, Dec 13, 2017" plus the arrows, calories and streak overflowed an
+    /// iPhone-width header and was truncated.
+    static func dateDisplayText(
+        for date: Date, now: Date = Date(), calendar: Calendar = .current
+    ) -> String {
+        let startOfDate = calendar.startOfDay(for: date)
+        let startOfNow = calendar.startOfDay(for: now)
+        switch calendar.dateComponents([.day], from: startOfNow, to: startOfDate).day {
+        case 0: return "Today"
+        case -1: return "Yesterday"
+        case 1: return "Tomorrow"
+        default: break
         }
-        
-        return formatter.string(from: selectedDate)
+
+        var style = Date.FormatStyle(date: .omitted, time: .omitted)
+        style.timeZone = calendar.timeZone
+        if calendar.component(.year, from: date) != calendar.component(.year, from: now) {
+            return date.formatted(style.month(.abbreviated).day().year())
+        }
+        return date.formatted(style.weekday(.abbreviated).month(.abbreviated).day())
     }
 }
 
