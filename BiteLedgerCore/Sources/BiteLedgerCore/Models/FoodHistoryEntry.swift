@@ -58,6 +58,22 @@ public final class FoodHistoryEntry {
 // MARK: - Upsert
 
 extension FoodHistoryEntry {
+    /// All history entries for one (food, mealType) pair.
+    ///
+    /// Filters `mealType` in memory: iOS 26's SwiftData rejects captured enum values in
+    /// `#Predicate` ("Captured/constant values of type 'MealType' are not supported"),
+    /// and `$0.mealType.rawValue` crashes schema validation. iOS 27 accepts the enum, which
+    /// hid the bug — on iOS 26 every upsert silently did nothing. The food-ID fetch returns
+    /// at most one row per meal type, so filtering in memory is free.
+    public static func entries(
+        forFoodID foodID: UUID, mealType: MealType, in context: ModelContext
+    ) throws -> [FoodHistoryEntry] {
+        let descriptor = FetchDescriptor<FoodHistoryEntry>(
+            predicate: #Predicate { $0.food?.id == foodID }
+        )
+        return try context.fetch(descriptor).filter { $0.mealType == mealType }
+    }
+
     /// Updates the history index for a logged food.
     ///
     /// Called by `FoodLog.create()` after creating the log entry.
@@ -71,14 +87,13 @@ extension FoodHistoryEntry {
     ///
     /// Runs on @MainActor (same as all SwiftData mutations in this app).
     public static func upsert(food: FoodItem, mealType: MealType, in context: ModelContext) {
-        let foodID = food.id
-        var descriptor = FetchDescriptor<FoodHistoryEntry>(
-            predicate: #Predicate { $0.mealType == mealType && $0.food?.id == foodID }
-        )
-        // Fetch at most 2 — if we get 2, there's a duplicate to merge.
-        descriptor.fetchLimit = 2
-
-        guard let existing = try? context.fetch(descriptor) else { return }
+        let existing: [FoodHistoryEntry]
+        do {
+            existing = try entries(forFoodID: food.id, mealType: mealType, in: context)
+        } catch {
+            print("⚠️ FoodHistoryEntry.upsert fetch failed: \(error)")
+            return
+        }
 
         switch existing.count {
         case 0:

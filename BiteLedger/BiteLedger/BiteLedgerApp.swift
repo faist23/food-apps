@@ -51,10 +51,23 @@ struct BiteLedgerApp: App {
     @State private var modelContainer: ModelContainer?
     @State private var storeError: Error?
 
+    /// True when this process is only hosting the unit-test bundle. XCTest sets
+    /// `XCTestConfigurationFilePath` in the host app's environment; UI tests launch the
+    /// app as a separate, normal process, so they're unaffected.
+    ///
+    /// Unit tests build their own in-memory containers. Without this guard the host app
+    /// also opened the real App Group store and ran its launch backfills/seeders on the
+    /// main actor in the same process, interleaving with tests and making serial runs
+    /// flaky whenever the simulator's store held data.
+    private static let isHostingUnitTests =
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
     var body: some Scene {
         WindowGroup {
             Group {
-                if let error = storeError {
+                if Self.isHostingUnitTests {
+                    Text("Hosting unit tests")
+                } else if let error = storeError {
                     AppStoreErrorView(error: error) {
                         storeError = nil
                         loadContainer()

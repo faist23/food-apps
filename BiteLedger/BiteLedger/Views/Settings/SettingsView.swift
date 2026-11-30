@@ -351,15 +351,9 @@ struct SettingsView: View {
                     predicate: #Predicate<FoodHistoryEntry> { $0.food?.id == duplicateID }
                 ))) ?? []
                 for entry in history {
-                    let mealType = entry.mealType
-                    let keeperID = keeper.id
-                    var existingDescriptor = FetchDescriptor<FoodHistoryEntry>(
-                        predicate: #Predicate<FoodHistoryEntry> {
-                            $0.mealType == mealType && $0.food?.id == keeperID
-                        }
-                    )
-                    existingDescriptor.fetchLimit = 1
-                    if let existing = (try? modelContext.fetch(existingDescriptor))?.first {
+                    if let existing = (try? FoodHistoryEntry.entries(
+                        forFoodID: keeper.id, mealType: entry.mealType, in: modelContext
+                    ))?.first {
                         existing.logCount += entry.logCount
                         existing.lastLoggedDate = max(existing.lastLoggedDate, entry.lastLoggedDate)
                         modelContext.delete(entry)
