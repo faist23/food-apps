@@ -389,6 +389,12 @@ a completely separate prefix namespace that the seeder never touches.
   `\.food` (otherwise ~800 single-row fault fetches per search).
 - **`HistoryView` charts read `dayTotals`** (built once per load / chart-set change via
   `buildDayTotals`), not a per-nutrient regroup of the window's logs inside `body`.
+- **Add Food loads the history index lazily.** `FoodSearchView.foodHistory` (every food ever
+  logged — 3k+ rows after a LoseIt import) is marked stale on open, tab switch and after an
+  add, and reloaded only by `searchMyFoods`. `MyFoodsListView`'s `@Query` uses
+  `foodHistoryDescriptor()` (prefetches `\.food`; without it a My Foods search faulted ~2,300
+  foods one by one). Search results batch-load servings (`prefetchServingSizes(of:)`), and
+  My Foods results are sorted once in `startMyFoodsSearch`, not in `body`.
 - **Bulk imports / restores never fetch or link per row.** Load lookups once
   (`LoseItFoodIndex`, `FoodHistoryIndex`), create logs unattached
   (`FoodLog.create(..., attach: false)`), insert them, and attach in bulk with `FoodLogLinker`.
