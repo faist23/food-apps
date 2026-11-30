@@ -71,6 +71,17 @@ struct FoodSearchView: View {
         lastLogByFoodID = Self.latestLogByFoodID(logs)
     }
 
+    /// Loads `servingSizes` for all `foods` in one fetch. Building results reads
+    /// `defaultServing` per food, which otherwise faults each food's servings with its own
+    /// fetch (~355 single-row fetches for a common word on a 3k-food store).
+    private func prefetchServingSizes(of foods: [FoodItem]) {
+        let ids = foods.map(\.id)
+        guard ids.count > 1 else { return }
+        var d = FetchDescriptor<FoodItem>(predicate: #Predicate { ids.contains($0.id) })
+        d.relationshipKeyPathsForPrefetching = [\.servingSizes]
+        _ = try? modelContext.fetch(d)
+    }
+
     private func reloadFoodHistory() {
         foodHistory = (try? modelContext.fetch(Self.foodHistoryDescriptor())) ?? []
         foodHistoryIsStale = false
@@ -171,8 +182,10 @@ struct FoodSearchView: View {
                         }
                         .onChange(of: selectedTab) { _, newTab in
                             if newTab == .myFoods {
-                                // Re-fetch in case the app-launch backfill completed after the sheet opened.
-                                reloadFoodHistory()
+                                // The backfill may have finished since the sheet opened. Lazy:
+                                // MyFoodsListView has its own live @Query, and searchMyFoods
+                                // reloads a stale index before using it.
+                                foodHistoryIsStale = true
                             }
                             if newTab == .meals {
                                 // searchText doesn't change on tab switch, so onChange(of: searchText)
@@ -284,8 +297,10 @@ struct FoodSearchView: View {
                 setAllLogs((try? modelContext.fetch(d)) ?? [])
                 rebuildGroupedMeals()
 
-                // T-14: FoodHistoryEntry — powers Recent Foods + My Foods (no cutoff).
-                reloadFoodHistory()
+                // T-14: FoodHistoryEntry powers My Foods search (no cutoff). Loaded on first
+                // search / My Foods tab, not here: it is every food ever logged (3k+ rows
+                // after a LoseIt import, ~130 ms on device) and the open path doesn't use it.
+                foodHistoryIsStale = true
 
                 let rd = FetchDescriptor<Recipe>(sortBy: [SortDescriptor(\Recipe.name)])
                 allRecipes = (try? modelContext.fetch(rd)) ?? []
@@ -1244,7 +1259,7 @@ struct FoodSearchView: View {
     /// After an add: merge the just-logged food's newest logs into `allLogs` instead of
     /// re-fetching 1000 logs and the whole history index on the main thread (~0.25 s on a
     /// real store, measured). The history index is updated by the host's deferred commit,
-    /// so it's reloaded lazily on the next search / My Foods visit.
+    /// so it's reloaded lazily on the next All-tab search.
     private func refreshLogs(addedFoodID: UUID) {
         var d = FetchDescriptor<FoodLog>(
             predicate: #Predicate { $0.foodItem?.id == addedFoodID },
@@ -1266,8 +1281,9 @@ struct FoodSearchView: View {
         if lastHistoryDateByFoodID[addedFoodID].map({ $0 < newest[0].timestamp }) ?? true {
             lastHistoryDateByFoodID[addedFoodID] = newest[0].timestamp
         }
+        // Reloaded on the next All-tab search (searchMyFoods). Not here: MyFoodsListView
+        // has its own live @Query, and a full reload costs ~250 ms per add on a 3k-food store.
         foodHistoryIsStale = true
-        if selectedTab == .myFoods { reloadFoodHistory() }
         rebuildGroupedMeals()
     }
 
@@ -1312,6 +1328,7 @@ struct FoodSearchView: View {
             let combinedText = "\(name) \(brand)"
             return searchWords.allSatisfy { combinedText.contains($0) }
         }
+        prefetchServingSizes(of: matchingFoods)
 
         // Convert to ProductInfo.
         return matchingFoods.map { foodItem in
@@ -1829,8 +1846,9 @@ struct MyFoodsListView: View {
     // @Query keeps this live — updates automatically as the app-launch backfill
     // creates records and as new foods are logged. Solves the timing race where
     // the parent's .task snapshot was stale during the backfill window.
-    // FoodHistoryEntry is small (one record per food+mealType) so @Query is fast here.
-    @Query(sort: \FoodHistoryEntry.lastLoggedDate, order: .reverse)
+    // Prefetches each entry's food: without it every `entry.food` faults with its own
+    // fetch (~2,300 single-row fetches per My Foods search on a 3k-food store).
+    @Query(FoodSearchView.foodHistoryDescriptor())
     private var foodHistory: [FoodHistoryEntry]
 
     // SQL search state — populated by startMyFoodsSearch when searchText is non-empty.
@@ -1851,9 +1869,7 @@ struct MyFoodsListView: View {
     // When browsing (empty query): use the history+allLogs hybrid sorted by recency.
     private var sortedFoods: [FoodItem] {
         if !searchText.isEmpty {
-            return sqlSearchResults.sorted {
-                (sqlLastUsedDates[$0.id] ?? .distantPast) > (sqlLastUsedDates[$1.id] ?? .distantPast)
-            }
+            return sqlSearchResults  // sorted by last use once, in startMyFoodsSearch
         }
 
         var seenIDs = Set<UUID>()
@@ -1968,7 +1984,11 @@ struct MyFoodsListView: View {
             }
 
             guard !Task.isCancelled else { return }
+            // Sort once here, not in `sortedFoods` (re-sorted on every body pass).
             sqlSearchResults = filtered
+                .map { ($0, dates[$0.id] ?? .distantPast) }
+                .sorted { $0.1 > $1.1 }
+                .map(\.0)
             sqlLastUsedDates = dates
             sqlLastLogs = logs
         }
