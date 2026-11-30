@@ -205,6 +205,9 @@ extension FoodLog {
     ///   - loggedUnit:   The unit the user selected (e.g. "tbsp"). Stored for display.
     ///   - context:      ModelContext to upsert the FoodHistoryEntry index record. Pass the
     ///                   same context you will insert this FoodLog into.
+    ///   - attach:       false leaves `foodItem`/`servingSize` unset so a bulk import can
+    ///                   attach thousands of logs per food in one step (`FoodLogLinker`).
+    ///                   Linking one at a time costs O(logs already on that food) each.
     public static func create(
         mealType: MealType,
         quantity: Double,
@@ -213,11 +216,14 @@ extension FoodLog {
         timestamp: Date = Date(),
         loggedAmount: Double? = nil,
         loggedUnit: String? = nil,
-        context: ModelContext? = nil
+        context: ModelContext? = nil,
+        attach: Bool = true
     ) -> FoodLog {
         // Update the personal food history index.
         // Pass nil to defer the upsert to a background task (avoids blocking the UI).
         if let context {
+            // Live logging: "recent" means recently used, so the default `loggedAt` (now)
+            // applies. Bulk paths (imports, restore) use FoodHistoryIndex with log dates.
             FoodHistoryEntry.upsert(food: food, mealType: mealType, in: context)
         }
 
@@ -236,8 +242,8 @@ extension FoodLog {
             gramAmount: gramAmount,
             loggedAmount: loggedAmount ?? quantity,
             loggedUnit: loggedUnit ?? resolvedServing?.unit,
-            foodItem: food,
-            servingSize: serving,
+            foodItem: attach ? food : nil,
+            servingSize: attach ? serving : nil,
             caloriesAtLogTime: nutrition.calories,
             proteinAtLogTime: nutrition.protein,
             carbsAtLogTime: nutrition.carbs,
@@ -391,5 +397,36 @@ extension FoodLog {
         fill(\.cholineAtLogTime, n.choline)
         fill(\.caffeineAtLogTime, n.caffeine)
         return changed ? .filled : .nothingMissing
+    }
+}
+
+// MARK: - Bulk linking
+
+/// Attaches many logs to their food and serving with one relationship write per food.
+///
+/// Setting `log.foodItem` makes SwiftData update the inverse `food.foodLogs`, which costs
+/// time proportional to the logs already on that food — quadratic over an import where one
+/// food has thousands of logs (~55 s of a 59k-row LoseIt import). Create logs unattached
+/// (`FoodLog.create(..., attach: false)` or `foodItem: nil`), insert them, `add` them here,
+/// then call `link()` once before saving.
+@MainActor
+public struct FoodLogLinker {
+    private var byFood: [ObjectIdentifier: (FoodItem, [FoodLog])] = [:]
+    private var byServing: [ObjectIdentifier: (ServingSize, [FoodLog])] = [:]
+
+    public init() {}
+
+    public mutating func add(_ log: FoodLog, food: FoodItem, serving: ServingSize?) {
+        byFood[ObjectIdentifier(food), default: (food, [])].1.append(log)
+        if let serving {
+            byServing[ObjectIdentifier(serving), default: (serving, [])].1.append(log)
+        }
+    }
+
+    public mutating func link() {
+        for (food, logs) in byFood.values { food.foodLogs.append(contentsOf: logs) }
+        for (serving, logs) in byServing.values { serving.foodLogs.append(contentsOf: logs) }
+        byFood = [:]
+        byServing = [:]
     }
 }

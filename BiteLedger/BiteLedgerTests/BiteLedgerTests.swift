@@ -2475,3 +2475,161 @@ final class AddFoodLookupTests: XCTestCase {
         XCTAssertEqual(HistoryView.averageCalories([], since: daysAgo(30), calendar: calendar), 0)
     }
 }
+
+// MARK: - LoseIt bulk import (speed fixes + history dates)
+
+@MainActor
+final class LoseItBulkImportTests: XCTestCase {
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema(BiteLedgerSchemaV5.models)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        do {
+            return try ModelContainer(for: schema, configurations: [config])
+        } catch {
+            throw XCTSkip("SwiftData unavailable: \(error)")
+        }
+    }
+
+    private let header = "Date,Name,Icon,Meal,Quantity,Units,Calories,Deleted,Fat (g),Protein (g),Carbohydrates (g),Saturated Fat (g),Sugars (g),Fiber (g),Cholesterol (mg),Sodium (mg)"
+
+    private func row(_ date: String, _ name: String, meal: String = "Breakfast", qty: String = "1.0", units: String = "Cup") -> String {
+        "\(date),\(name),Cereal,\(meal),\(qty),\(units),160,0,2,4,33,0,8,2,0,200"
+    }
+
+    private func day(_ y: Int, _ m: Int, _ d: Int) -> Date {
+        Calendar.current.date(from: DateComponents(year: y, month: m, day: d))!
+    }
+
+    /// Old imports must never look recently eaten: history dates come from the log rows.
+    func testImport_historyUsesLogDates_notNow() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let csv = [header,
+                   row("05/03/2014", "Oats"),
+                   row("12/31/2023", "Oats"),
+                   row("06/01/2016", "Oats", meal: "Dinner")].joined(separator: "\n")
+
+        _ = try await CSVImporter.importLoseIt(csvString: csv, context: context)
+
+        let entries = try context.fetch(FetchDescriptor<FoodHistoryEntry>())
+        XCTAssertEqual(entries.count, 2)
+        let breakfast = try XCTUnwrap(entries.first { $0.mealType == .breakfast })
+        XCTAssertEqual(breakfast.logCount, 2)
+        XCTAssertEqual(Calendar.current.startOfDay(for: breakfast.lastLoggedDate), day(2023, 12, 31))
+        let dinner = try XCTUnwrap(entries.first { $0.mealType == .dinner })
+        XCTAssertEqual(Calendar.current.startOfDay(for: dinner.lastLoggedDate), day(2016, 6, 1))
+    }
+
+    /// Importing older logs for a food eaten recently keeps the recent date.
+    func testImport_olderLogsNeverMoveRecentDateBack() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        _ = try await CSVImporter.importLoseIt(csvString: [header, row("11/29/2026", "Oats")].joined(separator: "\n"), context: context)
+        _ = try await CSVImporter.importLoseIt(csvString: [header, row("05/03/2014", "Oats")].joined(separator: "\n"), context: context)
+
+        let entries = try context.fetch(FetchDescriptor<FoodHistoryEntry>())
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries[0].logCount, 2)
+        XCTAssertEqual(Calendar.current.startOfDay(for: entries[0].lastLoggedDate), day(2026, 11, 29))
+    }
+
+    /// A second import reuses the foods the first one created ("Cup" → "1 cup" serving)
+    /// instead of making duplicates; a different unit stays a separate food.
+    func testImport_reusesFoodsFromEarlierImport() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        _ = try await CSVImporter.importLoseIt(csvString: [header, row("01/02/2024", "Oats")].joined(separator: "\n"), context: context)
+        let second = try await CSVImporter.importLoseIt(
+            csvString: [header, row("05/03/2014", "Oats"), row("05/04/2014", "Oats", units: "Grams")].joined(separator: "\n"),
+            context: context)
+
+        XCTAssertEqual(second.foodsCreated, 1, "Only the Grams variant is new")
+        let foods = try context.fetch(FetchDescriptor<FoodItem>())
+        XCTAssertEqual(foods.count, 2)
+        let cupFood = try XCTUnwrap(foods.first { $0.servingSizes.contains { $0.label == "1 cup" } })
+        XCTAssertEqual(cupFood.foodLogs.count, 2)
+    }
+
+    /// Logs created unattached and linked in bulk must persist both relationships.
+    func testImport_linksLogsToFoodAndServing() async throws {
+        let container = try makeContainer()
+        let csv = [header] + (1...30).map { row("05/\(String(format: "%02d", $0 % 28 + 1))/2014", $0 % 2 == 0 ? "Oats" : "Rice", qty: "2.0") }
+        _ = try await CSVImporter.importLoseIt(csvString: csv.joined(separator: "\n"), context: container.mainContext)
+
+        let fresh = ModelContext(container)
+        let logs = try fresh.fetch(FetchDescriptor<FoodLog>())
+        XCTAssertEqual(logs.count, 30)
+        XCTAssertTrue(logs.allSatisfy { $0.foodItem != nil && $0.servingSize != nil })
+        let foods = try fresh.fetch(FetchDescriptor<FoodItem>())
+        XCTAssertEqual(foods.reduce(0) { $0 + $1.foodLogs.count }, 30)
+        XCTAssertTrue(logs.allSatisfy { $0.caloriesAtLogTime == 160 }, "Nutrition frozen for the logged quantity")
+    }
+
+    /// An unreadable date is skipped with a warning — never logged as "now".
+    func testImport_unreadableDateIsSkipped() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let result = try await CSVImporter.importLoseIt(
+            csvString: [header, row("not a date", "Oats"), row("05/03/2014", "Rice")].joined(separator: "\n"),
+            context: context)
+
+        XCTAssertEqual(result.logsCreated, 1)
+        XCTAssertEqual(result.errors.count, 1)
+        let entries = try context.fetch(FetchDescriptor<FoodHistoryEntry>())
+        XCTAssertTrue(entries.allSatisfy { $0.lastLoggedDate < day(2015, 1, 1) })
+    }
+
+    /// Progress reports rows processed and finishes at (total, total).
+    func testImport_reportsProgress() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let csv = [header] + (0..<1_200).map { _ in row("05/03/2014", "Oats") }
+        var updates: [(Int, Int)] = []
+        _ = try await CSVImporter.importLoseIt(csvString: csv.joined(separator: "\n"), context: context) {
+            updates.append(($0, $1))
+        }
+        XCTAssertEqual(updates.first?.0, 0)
+        XCTAssertEqual(updates.last?.0, 1_200)
+        XCTAssertTrue(updates.allSatisfy { $0.1 == 1_200 })
+    }
+
+    /// The bulk index merges duplicate rows and keeps the newest date.
+    func testFoodHistoryIndex_mergesDuplicatesAndKeepsNewest() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let food = FoodItem(name: "Oats", source: "test", nutritionMode: .perServing,
+                            calories: 100, protein: 1, carbs: 1, fat: 1)
+        context.insert(food)
+        context.insert(FoodHistoryEntry(food: food, mealType: .lunch, lastLoggedDate: day(2025, 1, 1)))
+        context.insert(FoodHistoryEntry(food: food, mealType: .lunch, lastLoggedDate: day(2026, 1, 1)))
+
+        let index = try FoodHistoryIndex(context: context)
+        index.record(food: food, mealType: .lunch, loggedAt: day(2014, 5, 3))
+
+        let entries = try context.fetch(FetchDescriptor<FoodHistoryEntry>())
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries[0].logCount, 3)
+        XCTAssertEqual(entries[0].lastLoggedDate, day(2026, 1, 1))
+    }
+
+    /// Restoring a backup keeps each food's real recency (it used to stamp restore time).
+    func testRestore_historyUsesLogTimestamps() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let foodID = UUID()
+        let iso = ISO8601DateFormatter()
+        let foods = "id,name,nutritionMode,calories,protein,carbs,fat\n\(foodID.uuidString),Oats,perServing,100,1,1,1"
+        let servings = "id,foodId,label,gramWeight,isDefault,sortOrder,dateAdded,unit"
+        let logs = "id,foodId,servingId,timestamp,mealType,quantity,caloriesAtLogTime,proteinAtLogTime,carbsAtLogTime,fatAtLogTime\n"
+            + "\(UUID().uuidString),\(foodID.uuidString),,\(iso.string(from: day(2015, 3, 1))),Breakfast,1,100,1,1,1"
+
+        _ = try CSVImporter.importBiteLedger(foodsCSV: foods, servingsCSV: servings, logsCSV: logs, context: context)
+
+        let entries = try context.fetch(FetchDescriptor<FoodHistoryEntry>())
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries[0].lastLoggedDate, day(2015, 3, 1))
+        let log = try XCTUnwrap(context.fetch(FetchDescriptor<FoodLog>()).first)
+        XCTAssertEqual(log.foodItem?.id, foodID)
+    }
+}
