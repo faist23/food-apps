@@ -63,10 +63,10 @@ struct TodayView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Sticky header with streak
+                // Pinned day header (date, calories, streak) — outside the ScrollView
                 headerSection
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
                     .background(Color.surfacePrimary)
                 
                 ScrollView {
@@ -490,61 +490,80 @@ struct TodayView: View {
 
     // MARK: - Header
 
+    /// Pinned day header: ‹ date › on the left, calories eaten and the streak on the right.
+    /// Lives outside the ScrollView, so it stays visible while the meal list scrolls.
     private var headerSection: some View {
-        HStack {
-            Button {
-                selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate
-                loadLogsForSelectedDate()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.title3)
-                    .foregroundStyle(Color.textSecondary)
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Button {
+                    selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate
+                    loadLogsForSelectedDate()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.textSecondary)
+                        .frame(width: 32, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Previous day")
+
+                Button {
+                    showingDatePicker = true
+                } label: {
+                    Text(dateDisplayText)
+                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .accessibilityHint("Choose a date")
+
+                Button {
+                    selectedDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedDate) ?? selectedDate
+                    loadLogsForSelectedDate()
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.textSecondary)
+                        .frame(width: 32, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(Calendar.current.isDateInToday(selectedDate))
+                .opacity(Calendar.current.isDateInToday(selectedDate) ? 0.3 : 1)
+                .accessibilityLabel("Next day")
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            Button {
-                showingDatePicker = true
-            } label: {
-                VStack(spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text(dateDisplayText)
-                            .font(.system(size: 20, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Color.textPrimary)
-                        
-                        if currentStreak > 0 {
-                            HStack(spacing: 4) {
-                                Image(systemName: "flame.fill")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(.orange)
-                                Text("\(currentStreak)")
-                                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(.orange)
-                            }
-                        }
+            HStack(spacing: 12) {
+                Text("\(headerCalories.formatted(.number.precision(.fractionLength(0)))) cal")
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color.textPrimary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .contentTransition(.numericText())
+                    .accessibilityLabel("\(Int(headerCalories.rounded())) calories eaten")
+
+                if currentStreak > 0 {
+                    HStack(spacing: 3) {
+                        Image(systemName: "flame.fill")
+                            .font(.system(size: 12))
+                        Text("\(currentStreak)")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
                     }
-
-                    Text("Daily Ledger")
-                        .font(.caption)
-                        .foregroundStyle(Color.textTertiary)
+                    .foregroundStyle(.orange)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(currentStreak) day streak")
                 }
             }
-
-            Spacer()
-
-            Button {
-                selectedDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedDate) ?? selectedDate
-                loadLogsForSelectedDate()
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.title3)
-                    .foregroundStyle(Color.textSecondary)
-            }
-            .disabled(Calendar.current.isDateInToday(selectedDate))
-            .opacity(Calendar.current.isDateInToday(selectedDate) ? 0.3 : 1)
-            
-
+            .animation(.default, value: headerCalories)
         }
+    }
+
+    /// Calories logged on the selected day — same source as the dashboard and meal rows.
+    private var headerCalories: Double {
+        NutritionCalculator.dailyTotal(logs: logs).calories
     }
 
     // MARK: - Meals
