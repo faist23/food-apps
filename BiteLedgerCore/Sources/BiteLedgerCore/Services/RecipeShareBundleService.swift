@@ -155,12 +155,16 @@ public struct RecipeShareBundle: Sendable {
         public let amount: Double
         public let isDefault: Bool
         public let sortOrder: Int
+        /// SchemaV5. Optional so bundles from older builds still decode (missing → nil).
+        public let isNominalWeight: Bool?
 
         public init(foodBundleID: String, label: String, gramWeight: Double?,
-                    unit: String?, amount: Double, isDefault: Bool, sortOrder: Int) {
+                    unit: String?, amount: Double, isDefault: Bool, sortOrder: Int,
+                    isNominalWeight: Bool? = nil) {
             self.foodBundleID = foodBundleID; self.label = label
             self.gramWeight = gramWeight; self.unit = unit; self.amount = amount
             self.isDefault = isDefault; self.sortOrder = sortOrder
+            self.isNominalWeight = isNominalWeight
         }
     }
 
@@ -302,7 +306,8 @@ public struct RecipeShareBundleService: Sendable {
                         unit: serving.unit,
                         amount: serving.amount,
                         isDefault: serving.isDefault,
-                        sortOrder: serving.sortOrder
+                        sortOrder: serving.sortOrder,
+                        isNominalWeight: serving.isNominalWeight
                     ))
                 }
             }
@@ -555,7 +560,8 @@ public struct RecipeShareBundleService: Sendable {
                     isDefault: sDTO.isDefault,
                     sortOrder: sDTO.sortOrder,
                     unit: sDTO.unit,
-                    amount: sDTO.amount
+                    amount: sDTO.amount,
+                    isNominalWeight: sDTO.isNominalWeight
                 )
                 food.servingSizes.append(serving)
                 context.insert(serving)

@@ -138,6 +138,16 @@ struct FoodLogEditView: View {
             units.insert(native, at: 0)
         }
 
+        // No real gram weight (manual entry without a weight, LoseIt import, recipe): only
+        // serving-count units are meaningful. Weight/volume units would run density math
+        // against the 100 g placeholder.
+        if !foodItem.hasKnownWeight {
+            units = [.serving]
+            if let native = nativeUnit, ![.serving, .gram, .ounce, .pound].contains(native) {
+                units.append(native)
+            }
+        }
+
         self.availableUnits = units
 
         // Determine the display unit and initial amount value.
@@ -160,23 +170,32 @@ struct FoodLogEditView: View {
             displayUnit = hasServingGrams ? .serving : .gram
             parsedAmount = nil
         }
+        // The derived display unit may not be offered (e.g. a gram label on a food with
+        // no real weight) — fall back to serving count.
+        let offeredDisplayUnit = units.contains(displayUnit) ? displayUnit : .serving
+
         // Phase 4: prefer loggedUnit (stored display unit) over the parsed-from-label derivation.
         let initialUnit: ServingUnit
+        let usingLoggedUnit: Bool
         if let loggedUnitStr = log.loggedUnit,
            let loggedSU = ServingUnit(rawValue: loggedUnitStr),
            units.contains(loggedSU) {
             initialUnit = loggedSU
+            usingLoggedUnit = true
         } else {
-            initialUnit = displayUnit
+            initialUnit = offeredDisplayUnit
+            usingLoggedUnit = false
         }
         _selectedUnit = State(initialValue: initialUnit)
 
         // Phase 4: prefer loggedAmount (display amount the user entered) over the
         // quantity×parsedAmount back-computation used before gramAmount was stored.
+        // loggedAmount is only meaningful in loggedUnit — if that unit isn't offered,
+        // derive the amount from the serving count instead (else "50 g" → "50 servings").
         let currentAmount: Double
-        if let loggedAmount = log.loggedAmount, loggedAmount > 0 {
+        if usingLoggedUnit, let loggedAmount = log.loggedAmount, loggedAmount > 0 {
             currentAmount = loggedAmount
-        } else if let parsedAmount, parsedAmount > 0, displayUnit != .serving {
+        } else if let parsedAmount, parsedAmount > 0, offeredDisplayUnit != .serving {
             currentAmount = log.quantity * parsedAmount
         } else {
             currentAmount = log.quantity
@@ -1236,7 +1255,8 @@ struct NutritionEditorView: View {
         let refAmt = foodItem.nutritionMode == .per100g ? 1.0 : max(referenceQuantity, 0.001)
 
         _servingDescription = State(initialValue: foodItem.defaultServing?.label ?? "1 serving")
-        _gramsPerServing = State(initialValue: foodItem.defaultServing?.gramWeight.map { String(format: "%.0f", $0) } ?? "")
+        // realGramWeight: the 100 g placeholder shows as blank ("weight unknown").
+        _gramsPerServing = State(initialValue: foodItem.defaultServing?.realGramWeight.map { String(format: "%.0f", $0) } ?? "")
         _referenceAmount = State(initialValue: refAmt.truncatingRemainder(dividingBy: 1) == 0
             ? String(format: "%.0f", refAmt) : String(format: "%.4g", refAmt))
 
@@ -1552,7 +1572,6 @@ private extension NutritionEditorView {
 
         if let defaultServing = foodItem.defaultServing {
             defaultServing.label = servingDescription
-            defaultServing.gramWeight = gramsPerServing.isEmpty ? nil : Double(gramsPerServing)
         }
 
         // Macros (no DV) — divide entered value by refAmt to get per-1-serving
@@ -1583,6 +1602,10 @@ private extension NutritionEditorView {
         foodItem.magnesium    = parseDV(magnesium,    dv: 420,  usePercent: dvMode.magnesium).map    { $0 / refAmt }
         foodItem.zinc         = parseDV(zinc,         dv: 11,   usePercent: dvMode.zinc).map         { $0 / refAmt }
         foodItem.caffeine     = caffeine.isEmpty ? nil : (Double(caffeine) ?? 0) / refAmt
+
+        // After the nutrition fields: handles placeholder ↔ real-weight transitions with
+        // the matching rescale so per-serving calories don't silently change.
+        foodItem.setDefaultServingWeight(gramsPerServing.isEmpty ? nil : Double(gramsPerServing))
 
         dismiss()
     }

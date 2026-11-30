@@ -1245,13 +1245,7 @@ public struct RecipeEditorView: View {
                 caffeine:      nutrition.caffeine
             )
             foodItem.normalizeToPerHundredGrams(gramWeightPerServing: nil)
-            let serving = ServingSize(
-                label: "1 serving",
-                gramWeight: 100.0,
-                isDefault: true,
-                sortOrder: 0,
-                unit: ServingUnit.serving.rawValue
-            )
+            let serving = ServingSize.nominal(label: "1 serving", unit: ServingUnit.serving.rawValue)
             serving.foodItem = foodItem
             modelContext.insert(foodItem)
             modelContext.insert(serving)

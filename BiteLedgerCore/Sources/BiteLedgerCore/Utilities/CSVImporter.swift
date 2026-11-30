@@ -249,13 +249,7 @@ public struct CSVImporter {
                         servingLabel = "1 \(units)"
                         servingUnit = nil
                     }
-                    let serving = ServingSize(
-                        label: servingLabel,
-                        gramWeight: 100.0,
-                        isDefault: true,
-                        sortOrder: 0,
-                        unit: servingUnit
-                    )
+                    let serving = ServingSize.nominal(label: servingLabel, unit: servingUnit)
                     serving.foodItem = food
                     context.insert(serving)
                     result.servingsCreated += 1
@@ -498,13 +492,7 @@ public struct CSVImporter {
                         servingLabel = "1 \(units)"
                         servingUnit = nil
                     }
-                    let serving = ServingSize(
-                        label: servingLabel,
-                        gramWeight: 100.0,
-                        isDefault: true,
-                        sortOrder: 0,
-                        unit: servingUnit
-                    )
+                    let serving = ServingSize.nominal(label: servingLabel, unit: servingUnit)
                     serving.foodItem = food
                     context.insert(serving)
                     result.servingsCreated += 1
@@ -787,6 +775,8 @@ public struct CSVImporter {
 
         let gramIdx = headers.firstIndex(of: "gramweight")
         let unitIdx = headers.firstIndex(of: "unit")
+        // SchemaV5 column; absent in older exports → nil (classified at next launch).
+        let nominalIdx = headers.firstIndex(of: "isnominalweight")
         var servingMap: [UUID: ServingSize] = seedMap  // Start with existing objects
 
         for row in rows.dropFirst() {
@@ -807,7 +797,10 @@ public struct CSVImporter {
                 gramWeight: gramIdx.flatMap { Double(row[safe: $0] ?? "") },
                 isDefault: row[defaultIdx].lowercased() == "true",
                 sortOrder: Int(row[orderIdx]) ?? 0,
-                unit: storedUnit
+                unit: storedUnit,
+                isNominalWeight: nominalIdx.flatMap { row[safe: $0] }.flatMap {
+                    switch $0.lowercased() { case "true": true; case "false": false; default: nil }
+                }
             )
             serving.foodItem = food
             context.insert(serving)

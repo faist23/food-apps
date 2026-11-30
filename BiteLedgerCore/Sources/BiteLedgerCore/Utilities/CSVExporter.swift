@@ -151,7 +151,7 @@ public struct CSVExporter {
     // MARK: - Servings CSV
 
     public static func exportServings(_ servings: [ServingSize]) -> String {
-        let headers = ["id", "foodId", "label", "gramWeight", "isDefault", "sortOrder", "dateAdded", "unit"]
+        let headers = ["id", "foodId", "label", "gramWeight", "isDefault", "sortOrder", "dateAdded", "unit", "isNominalWeight"]
         var rows: [[String]] = [headers]
 
         for serving in servings {
@@ -164,7 +164,8 @@ public struct CSVExporter {
                 String(serving.isDefault),
                 String(serving.sortOrder),
                 ISO8601DateFormatter().string(from: serving.dateAdded),
-                serving.unit ?? ""
+                serving.unit ?? "",
+                serving.isNominalWeight.map { String($0) } ?? ""
             ]
             rows.append(row)
         }

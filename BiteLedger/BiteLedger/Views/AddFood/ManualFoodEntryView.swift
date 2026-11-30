@@ -576,7 +576,10 @@ struct ManualFoodEntryView: View {
             gramWeight: effectiveGrams ?? 100.0,
             isDefault: true,
             sortOrder: 0,
-            unit: baseServingUnit
+            unit: baseServingUnit,
+            // No weight entered → 100 g placeholder (keeps calculator math correct),
+            // flagged so it's never shown as a real weight or used for unit conversion.
+            isNominalWeight: effectiveGrams == nil
         )
         baseServing.foodItem = foodItem
 

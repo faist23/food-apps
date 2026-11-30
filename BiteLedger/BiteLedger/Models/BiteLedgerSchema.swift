@@ -178,6 +178,9 @@ enum BiteLedgerSchemaV4: VersionedSchema {
 // MealPlanMealItem. No @Attribute(.unique) — lightweight migration safe.
 // These IDs are used by CSVExporter/CSVImporter for the meal plan backup round-trip.
 //
+// Also adds `ServingSize.isNominalWeight: Bool?` (nullable — lightweight) marking the
+// 100 g placeholder weight used when a serving's real weight is unknown.
+//
 // Do NOT wire migrationPlan: into ModelContainer — same policy as V2/V3/V4.
 // Must match BiteRecipeSchemaV5 exactly (same models, same order, same version).
 //

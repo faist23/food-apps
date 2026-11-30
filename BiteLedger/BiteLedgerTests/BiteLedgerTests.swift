@@ -1923,3 +1923,156 @@ final class FoodLogDuplicateTests: XCTestCase {
         XCTAssertNil(FoodLog.duplicate(original, mealType: .breakfast, timestamp: Date()))
     }
 }
+
+// MARK: - Nominal (placeholder) serving weight Tests — SchemaV5 isNominalWeight
+
+@MainActor
+final class NominalWeightTests: XCTestCase {
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema(BiteLedgerSchemaV4.models)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        do {
+            return try ModelContainer(for: schema, configurations: [config])
+        } catch {
+            throw XCTSkip("SwiftData ModelContainer unavailable in this test environment. Error: \(error)")
+        }
+    }
+
+    /// A food entered as "1 sandwich = 300 cal" with no weight, stored like ManualFoodEntryView does.
+    private func makePlaceholderFood(in context: ModelContext, label: String = "1 sandwich",
+                                     source: String = "Manual") -> (FoodItem, ServingSize) {
+        let food = FoodItem(name: "Club Sandwich", source: source, nutritionMode: .perServing,
+                            calories: 300, protein: 20, carbs: 30, fat: 10)
+        food.normalizeToPerHundredGrams(gramWeightPerServing: nil)
+        context.insert(food)
+        let serving = ServingSize.nominal(label: label)
+        context.insert(serving)
+        serving.foodItem = food
+        return (food, serving)
+    }
+
+    private func perServingCalories(_ food: FoodItem) -> Double {
+        NutritionCalculator.preview(food: food, serving: food.defaultServing, quantity: 1).calories
+    }
+
+    func testPlaceholder_isNotARealWeight() throws {
+        let container = try makeContainer()
+        let (food, serving) = makePlaceholderFood(in: container.mainContext)
+        XCTAssertNil(serving.realGramWeight)
+        XCTAssertFalse(food.hasKnownWeight)
+        XCTAssertEqual(serving.displayLabel, "1 sandwich", "placeholder must not show as (100g)")
+        XCTAssertEqual(perServingCalories(food), 300, accuracy: 0.001)
+    }
+
+    func testSetWeight_placeholderToReal_keepsPerServingCalories() throws {
+        let container = try makeContainer()
+        let (food, serving) = makePlaceholderFood(in: container.mainContext)
+
+        food.setDefaultServingWeight(150)
+
+        XCTAssertEqual(serving.realGramWeight, 150)
+        XCTAssertEqual(serving.isNominalWeight, false)
+        XCTAssertTrue(food.hasKnownWeight)
+        XCTAssertEqual(food.calories, 200, accuracy: 0.001, "300 cal / 150 g = 200 cal per 100 g")
+        XCTAssertEqual(perServingCalories(food), 300, accuracy: 0.001)
+    }
+
+    func testSetWeight_realToBlank_keepsPerServingCaloriesAndBecomesPlaceholder() throws {
+        let container = try makeContainer()
+        let (food, serving) = makePlaceholderFood(in: container.mainContext)
+        food.setDefaultServingWeight(150)
+
+        food.setDefaultServingWeight(nil)
+
+        XCTAssertEqual(serving.isNominalWeight, true)
+        XCTAssertEqual(serving.gramWeight, 100)
+        XCTAssertNil(serving.realGramWeight)
+        XCTAssertEqual(perServingCalories(food), 300, accuracy: 0.001)
+    }
+
+    func testSetWeight_realToReal_keepsPer100g() throws {
+        let container = try makeContainer()
+        let (food, _) = makePlaceholderFood(in: container.mainContext)
+        food.setDefaultServingWeight(150)       // 200 cal/100g
+
+        food.setDefaultServingWeight(75)
+
+        XCTAssertEqual(food.calories, 200, accuracy: 0.001)
+        XCTAssertEqual(perServingCalories(food), 150, accuracy: 0.001)
+    }
+
+    func testSetWeight_placeholderToBlank_isNoOp() throws {
+        let container = try makeContainer()
+        let (food, serving) = makePlaceholderFood(in: container.mainContext)
+        food.setDefaultServingWeight(nil)
+        XCTAssertEqual(serving.isNominalWeight, true)
+        XCTAssertEqual(food.calories, 300, accuracy: 0.001)
+    }
+
+    func testBackfill_classifiesLegacy100gServings() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+
+        func legacy(_ label: String, source: String, grams: Double = 100) -> ServingSize {
+            let food = FoodItem(name: label, source: source, nutritionMode: .per100g,
+                                calories: 100, protein: 1, carbs: 1, fat: 1)
+            context.insert(food)
+            let s = ServingSize(label: label, gramWeight: grams, isDefault: true)  // isNominalWeight nil
+            context.insert(s); s.foodItem = food
+            return s
+        }
+        let manualSandwich = legacy("1 sandwich", source: "Manual")
+        let loseItCup      = legacy("1 cup", source: "LoseIt Import")
+        let manual100g     = legacy("100g", source: "Manual")
+        let usda           = legacy("1 cup", source: "usda_12345")
+        let recipe         = legacy("1 serving", source: "recipe_ABC")
+        let notHundred     = legacy("1 bar", source: "Manual", grams: 40)
+        try context.save()
+
+        XCTAssertEqual(try NominalWeightBackfill.run(in: context), 5)
+        XCTAssertEqual(manualSandwich.isNominalWeight, true)
+        XCTAssertEqual(loseItCup.isNominalWeight, true)
+        XCTAssertEqual(recipe.isNominalWeight, true)
+        XCTAssertEqual(manual100g.isNominalWeight, false, "a weight label is a real weight")
+        XCTAssertEqual(usda.isNominalWeight, false, "API foods have real weights")
+        XCTAssertNil(notHundred.isNominalWeight, "only 100 g servings are candidates")
+
+        try context.save()
+        XCTAssertEqual(try NominalWeightBackfill.run(in: context), 0, "idempotent")
+    }
+
+    func testCSVExport_includesNominalFlag() throws {
+        let container = try makeContainer()
+        let (_, serving) = makePlaceholderFood(in: container.mainContext)
+        let csv = CSVExporter.exportServings([serving])
+        let lines = csv.split(separator: "\n")
+        XCTAssertTrue(lines[0].hasSuffix("isNominalWeight"))
+        XCTAssertTrue(lines[1].hasSuffix("true"))
+    }
+
+    // Picker remapping for foods with no real weight.
+    func testPickerNoWeightStart_gramsConvertThroughPlaceholder() {
+        let r = ImprovedServingPicker.noWeightStart(amount: 50, unit: .gram, ownUnit: nil, servingGrams: 100)
+        XCTAssertEqual(r.unit, .serving)
+        XCTAssertEqual(r.amount, 0.5, accuracy: 0.0001)
+    }
+
+    func testPickerNoWeightStart_ownUnitAndServingKept() {
+        XCTAssertEqual(ImprovedServingPicker.noWeightStart(amount: 2, unit: .cup, ownUnit: .cup, servingGrams: 100).unit, .cup)
+        XCTAssertEqual(ImprovedServingPicker.noWeightStart(amount: 2, unit: .serving, ownUnit: nil, servingGrams: 100).amount, 2)
+    }
+
+    func testPickerNoWeightStart_otherUnitBecomesServingCount() {
+        let r = ImprovedServingPicker.noWeightStart(amount: 3, unit: .tablespoon, ownUnit: .cup, servingGrams: 100)
+        XCTAssertEqual(r.unit, .serving)
+        XCTAssertEqual(r.amount, 3)
+    }
+
+    func testPickerOwnUnit_excludesWeightUnits() {
+        XCTAssertNil(ImprovedServingPicker.noWeightOwnUnit(.gram))
+        XCTAssertNil(ImprovedServingPicker.noWeightOwnUnit(.ounce))
+        XCTAssertNil(ImprovedServingPicker.noWeightOwnUnit(.serving))
+        XCTAssertEqual(ImprovedServingPicker.noWeightOwnUnit(.cup), .cup)
+    }
+}
