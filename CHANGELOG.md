@@ -3,6 +3,31 @@
 All notable changes to BiteLedger and BiteRecipe are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## [Unreleased]
+
+BiteLedger only — no schema change, so it can ship without a BiteRecipe release.
+
+### Changed
+- **Large-history performance (BiteLedger).** Profiled on an iPhone 15 with ~86k logs and ~3k
+  foods. Add Food opens and the All-tab search run without a stall, My Foods search takes 0.31 s
+  and History 0.26 s. The Recent list and search use prebuilt lookups and prefetched
+  relationships, and the history index loads lazily. Logging merges the new logs instead of
+  re-fetching. History builds its per-day totals once per load. (#7, #9)
+- **LoseIt import (BiteLedger).** A 59k-row import (2014–2023) went from 52+ minutes (it failed)
+  to about 40 seconds. Lookups load once and logs are linked in bulk. Progress is shown, the
+  screen stays awake, and a failed import rolls back. (#8)
+- **Export and Backup screens show counts** without loading every record. (#5)
+- **Pinned day header** shows the date, calories eaten and the streak. (#6)
+
+### Fixed
+- **Imported or restored entries never show as recent foods.** Food history uses each log's
+  own date and only moves forward. Rows with an unreadable date are skipped instead of being
+  logged as "now". (#8)
+- **Past-year dates fit in the day header**, e.g. "Nov 30, 2024". (#10)
+- Recipe import no longer converts gram amounts through the 100 g placeholder weight. Those
+  ingredients are flagged to edit. Plural fixes, the dead export screen is removed, and a UI
+  smoke test was added. (#6)
+
 ## [0.3.1.0] - 2026-06-26
 
 ### Fixed
