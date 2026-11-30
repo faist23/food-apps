@@ -17,6 +17,7 @@ struct TodayView: View {
 
     @State private var selectedMeal: MealType?
     @State private var editingLog: FoodLog?
+    @State private var copySkippedMessage: String?
     @State private var showingDailyNutrition = false
     @State private var showingMealNutrition: MealType?
     @State private var selectedDate = Date()
@@ -166,6 +167,17 @@ struct TodayView: View {
                 let s = stageLog(addedItem, meal: meal)
                 commitLogs([(food: s.food, meal: meal, isNew: s.isNew)])
             }
+        }
+        .alert(
+            "Some items weren't copied",
+            isPresented: Binding(
+                get: { copySkippedMessage != nil },
+                set: { if !$0 { copySkippedMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { copySkippedMessage = nil }
+        } message: {
+            Text(copySkippedMessage ?? "")
         }
         .sheet(item: $editingLog) { log in
             if let foodItem = log.foodItem {
@@ -439,68 +451,37 @@ struct TodayView: View {
             let allYesterdayLogs = try modelContext.fetch(descriptor)
             let yesterdayLogs = allYesterdayLogs.filter { $0.mealType == meal }
             
+            let timestamp: Date
+            if Calendar.current.isDateInToday(selectedDate) {
+                timestamp = Date()
+            } else {
+                var components = Calendar.current.dateComponents([.year, .month, .day], from: selectedDate)
+                components.hour = 12
+                timestamp = Calendar.current.date(from: components) ?? selectedDate
+            }
+
+            // FoodLog.duplicate carries the frozen nutrition and loggedAmount/loggedUnit over
+            // verbatim; it only fails when the original's food was deleted.
+            var skipped = 0
             for oldLog in yesterdayLogs {
-                guard let foodItem = oldLog.foodItem else { continue }
-                
-                let timestamp: Date
-                if Calendar.current.isDateInToday(selectedDate) {
-                    timestamp = Date()
-                } else {
-                    var components = Calendar.current.dateComponents([.year, .month, .day], from: selectedDate)
-                    components.hour = 12
-                    timestamp = Calendar.current.date(from: components) ?? selectedDate
+                guard let newLog = FoodLog.duplicate(
+                    oldLog, mealType: meal, timestamp: timestamp, context: modelContext
+                ) else {
+                    skipped += 1
+                    continue
                 }
-                
-                guard let servingSize = oldLog.servingSize else { continue }
-                
-                // Create new log with same serving size and quantity
-                let newLog = FoodLog.create(
-                    mealType: meal,
-                    quantity: oldLog.quantity,
-                    food: foodItem,
-                    serving: servingSize,
-                    timestamp: timestamp,
-                    context: modelContext
-                )
-                
-                // Override with cached nutrition from original log to preserve exact values
-                newLog.caloriesAtLogTime = oldLog.caloriesAtLogTime
-                newLog.proteinAtLogTime = oldLog.proteinAtLogTime
-                newLog.carbsAtLogTime = oldLog.carbsAtLogTime
-                newLog.fatAtLogTime = oldLog.fatAtLogTime
-                newLog.fiberAtLogTime = oldLog.fiberAtLogTime
-                newLog.sugarAtLogTime = oldLog.sugarAtLogTime
-                newLog.sodiumAtLogTime = oldLog.sodiumAtLogTime
-                newLog.saturatedFatAtLogTime = oldLog.saturatedFatAtLogTime
-                newLog.transFatAtLogTime = oldLog.transFatAtLogTime
-                newLog.monounsaturatedFatAtLogTime = oldLog.monounsaturatedFatAtLogTime
-                newLog.polyunsaturatedFatAtLogTime = oldLog.polyunsaturatedFatAtLogTime
-                newLog.cholesterolAtLogTime = oldLog.cholesterolAtLogTime
-                newLog.magnesiumAtLogTime = oldLog.magnesiumAtLogTime
-                newLog.zincAtLogTime = oldLog.zincAtLogTime
-                newLog.vitaminAAtLogTime = oldLog.vitaminAAtLogTime
-                newLog.vitaminCAtLogTime = oldLog.vitaminCAtLogTime
-                newLog.vitaminDAtLogTime = oldLog.vitaminDAtLogTime
-                newLog.vitaminEAtLogTime = oldLog.vitaminEAtLogTime
-                newLog.vitaminKAtLogTime = oldLog.vitaminKAtLogTime
-                newLog.vitaminB6AtLogTime = oldLog.vitaminB6AtLogTime
-                newLog.vitaminB12AtLogTime = oldLog.vitaminB12AtLogTime
-                newLog.folateAtLogTime = oldLog.folateAtLogTime
-                newLog.cholineAtLogTime = oldLog.cholineAtLogTime
-                newLog.calciumAtLogTime = oldLog.calciumAtLogTime
-                newLog.ironAtLogTime = oldLog.ironAtLogTime
-                newLog.potassiumAtLogTime = oldLog.potassiumAtLogTime
-                newLog.caffeineAtLogTime = oldLog.caffeineAtLogTime
-                
                 modelContext.insert(newLog)
+            }
+            if skipped > 0 {
+                copySkippedMessage = skipped == yesterdayLogs.count
+                    ? "None of these items could be copied — their foods have been deleted."
+                    : "\(skipped) of \(yesterdayLogs.count) items couldn't be copied — their foods have been deleted."
             }
             
             try? modelContext.save()
             loadLogsForSelectedDate()
-            if let prefs = preferences {
-                prefs.streakCachedDate = nil
-                try? modelContext.save()
-            }
+            // StreakCalculator re-verifies the cache, so no need to invalidate it
+            // (which would force a full day-by-day walk).
             loadStreak()
         } catch {
             print("Error copying meals: \(error)")

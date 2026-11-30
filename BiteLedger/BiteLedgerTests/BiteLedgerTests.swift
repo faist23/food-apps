@@ -1850,3 +1850,76 @@ final class StreakCalculatorTests: XCTestCase {
         XCTAssertNil(prefs.streakCachedDate)
     }
 }
+
+// MARK: - FoodLog.duplicate Tests ("Copy yesterday")
+
+@MainActor
+final class FoodLogDuplicateTests: XCTestCase {
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema(BiteLedgerSchemaV4.models)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        do {
+            return try ModelContainer(for: schema, configurations: [config])
+        } catch {
+            throw XCTSkip("SwiftData ModelContainer unavailable in this test environment. Error: \(error)")
+        }
+    }
+
+    private func makeFoodAndServing(in context: ModelContext) -> (FoodItem, ServingSize) {
+        let food = FoodItem(name: "Oats", source: "Manual", nutritionMode: .per100g,
+                            calories: 380, protein: 13, carbs: 68, fat: 7)
+        context.insert(food)
+        let serving = ServingSize(label: "1 cup", gramWeight: 80, isDefault: true, unit: "cup")
+        context.insert(serving)
+        serving.foodItem = food
+        return (food, serving)
+    }
+
+    func testDuplicate_preservesLoggedAmountUnitAndFrozenNutrition() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let (food, serving) = makeFoodAndServing(in: context)
+
+        // "150 g" logged against a 1-cup (80 g) serving → quantity 1.875.
+        let original = FoodLog.create(mealType: .breakfast, quantity: 1.875, food: food,
+                                      serving: serving, loggedAmount: 150, loggedUnit: "g")
+        context.insert(original)
+        original.caloriesAtLogTime = 999      // simulate a snapshot that differs from today's food
+        original.vitaminDAtLogTime = 4.2
+
+        let copy = try XCTUnwrap(FoodLog.duplicate(original, mealType: .lunch, timestamp: Date()))
+        XCTAssertEqual(copy.mealType, .lunch)
+        XCTAssertEqual(copy.loggedAmount, 150)
+        XCTAssertEqual(copy.loggedUnit, "g", "must not drift to the serving's unit")
+        XCTAssertEqual(copy.quantity, 1.875, accuracy: 0.0001)
+        XCTAssertEqual(copy.gramAmount, original.gramAmount, accuracy: 0.0001)
+        XCTAssertEqual(copy.caloriesAtLogTime, 999, accuracy: 0.0001)
+        XCTAssertEqual(copy.vitaminDAtLogTime ?? -1, 4.2, accuracy: 0.0001)
+        XCTAssertTrue(copy.servingSize === serving)
+    }
+
+    func testDuplicate_deletedServing_stillCopies() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let (food, serving) = makeFoodAndServing(in: context)
+        let original = FoodLog.create(mealType: .breakfast, quantity: 1, food: food, serving: serving)
+        context.insert(original)
+        original.servingSize = nil
+
+        let copy = try XCTUnwrap(FoodLog.duplicate(original, mealType: .breakfast, timestamp: Date()))
+        XCTAssertNil(copy.servingSize)
+        XCTAssertEqual(copy.caloriesAtLogTime, original.caloriesAtLogTime, accuracy: 0.0001)
+    }
+
+    func testDuplicate_deletedFood_returnsNil() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let (food, serving) = makeFoodAndServing(in: context)
+        let original = FoodLog.create(mealType: .breakfast, quantity: 1, food: food, serving: serving)
+        context.insert(original)
+        original.foodItem = nil
+
+        XCTAssertNil(FoodLog.duplicate(original, mealType: .breakfast, timestamp: Date()))
+    }
+}

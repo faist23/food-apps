@@ -408,7 +408,7 @@ Cache semantics (`UserPreferences`):
 - `stageLog` calls `recordFirstLogToday` (extends a yesterday-anchored cache by one);
   deleting today's last log calls `recordTodayCleared` (rolls back to yesterday)
 - `deleteAllData()` resets `cachedStreak = 0` and clears `streakCachedDate`
-- `copyMealFromYesterday()` invalidates the cache and calls `loadStreak()` after saving
+- `copyMealFromYesterday()` just calls `loadStreak()` after saving — no invalidation needed
 
 ---
 

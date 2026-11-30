@@ -268,3 +268,65 @@ extension FoodLog {
         )
     }
 }
+
+extension FoodLog {
+    /// Creates a copy of an existing log at a new meal/time (e.g. "Copy yesterday").
+    ///
+    /// Goes through `FoodLog.create` (so the history index is updated), then carries the
+    /// original's frozen snapshot over verbatim: every `*AtLogTime` value, `gramAmount`,
+    /// and the display `loggedAmount`/`loggedUnit` — a "150 g" log stays "150 g" rather
+    /// than being re-derived as "1.5 serving". A log whose serving was deleted is still
+    /// copied (serving stays nil; the frozen nutrition doesn't need it).
+    ///
+    /// Returns nil only when the original's food was deleted — `create` requires a food.
+    /// The caller inserts the returned log.
+    public static func duplicate(
+        _ original: FoodLog,
+        mealType: MealType,
+        timestamp: Date,
+        context: ModelContext? = nil
+    ) -> FoodLog? {
+        guard let food = original.foodItem else { return nil }
+
+        let copy = FoodLog.create(
+            mealType: mealType,
+            quantity: original.quantity,
+            food: food,
+            serving: original.servingSize,
+            timestamp: timestamp,
+            loggedAmount: original.loggedAmount,
+            loggedUnit: original.loggedUnit,
+            context: context
+        )
+
+        copy.gramAmount = original.gramAmount
+        copy.caloriesAtLogTime = original.caloriesAtLogTime
+        copy.proteinAtLogTime = original.proteinAtLogTime
+        copy.carbsAtLogTime = original.carbsAtLogTime
+        copy.fatAtLogTime = original.fatAtLogTime
+        copy.fiberAtLogTime = original.fiberAtLogTime
+        copy.sodiumAtLogTime = original.sodiumAtLogTime
+        copy.sugarAtLogTime = original.sugarAtLogTime
+        copy.saturatedFatAtLogTime = original.saturatedFatAtLogTime
+        copy.transFatAtLogTime = original.transFatAtLogTime
+        copy.monounsaturatedFatAtLogTime = original.monounsaturatedFatAtLogTime
+        copy.polyunsaturatedFatAtLogTime = original.polyunsaturatedFatAtLogTime
+        copy.cholesterolAtLogTime = original.cholesterolAtLogTime
+        copy.potassiumAtLogTime = original.potassiumAtLogTime
+        copy.calciumAtLogTime = original.calciumAtLogTime
+        copy.ironAtLogTime = original.ironAtLogTime
+        copy.magnesiumAtLogTime = original.magnesiumAtLogTime
+        copy.zincAtLogTime = original.zincAtLogTime
+        copy.vitaminAAtLogTime = original.vitaminAAtLogTime
+        copy.vitaminCAtLogTime = original.vitaminCAtLogTime
+        copy.vitaminDAtLogTime = original.vitaminDAtLogTime
+        copy.vitaminEAtLogTime = original.vitaminEAtLogTime
+        copy.vitaminKAtLogTime = original.vitaminKAtLogTime
+        copy.vitaminB6AtLogTime = original.vitaminB6AtLogTime
+        copy.vitaminB12AtLogTime = original.vitaminB12AtLogTime
+        copy.folateAtLogTime = original.folateAtLogTime
+        copy.cholineAtLogTime = original.cholineAtLogTime
+        copy.caffeineAtLogTime = original.caffeineAtLogTime
+        return copy
+    }
+}
