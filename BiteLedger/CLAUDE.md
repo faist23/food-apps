@@ -33,7 +33,7 @@ Views/
   AddFood/   — FoodSearchView, ProductDetailView, MealEntryView,
                ManualFoodEntryView, ImprovedServingPicker
   History/   — HistoryView
-  Settings/  — SettingsView, DataExportView, LoseItImportView,
+  Settings/  — SettingsView, BackupRestoreView, LoseItImportView,
                LoseItEnrichmentView, MyFoodsManagementView, FoodItemEditorView
 ```
 

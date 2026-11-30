@@ -45,13 +45,29 @@ public func resolveGrams(
         }
     }
 
-    // Pass 3: weight units
+    // Pass 3: weight units — only for foods with a real weight. A food stored with the
+    // 100 g placeholder (LoseIt/manual without a weight) can't convert grams to servings;
+    // callers flag it via `weightUnitNeedsKnownWeight` instead of guessing.
+    if isWeightUnit(parsedUnit) && !food.hasKnownWeight {
+        return (nil, food.defaultServing)
+    }
     switch parsedUnit {
     case "oz", "ounce", "ounces":        return (quantity * 28.3495, food.defaultServing)
     case "lb", "lbs", "pound", "pounds": return (quantity * 453.592, food.defaultServing)
     case "g", "gram", "grams":           return (quantity,            food.defaultServing)
     default:                              return (nil,                 food.defaultServing)
     }
+}
+
+/// True for recipe units that are weights (g, oz, lb).
+public func isWeightUnit(_ unit: String) -> Bool {
+    ["g", "gram", "grams", "oz", "ounce", "ounces", "lb", "lbs", "pound", "pounds"].contains(unit.lowercased())
+}
+
+/// True when a recipe line gives a weight (e.g. "200 g") for a food whose serving weight
+/// is unknown, so the amount can't be converted to servings and needs the user to set it.
+public func weightUnitNeedsKnownWeight(unit: String, food: FoodItem) -> Bool {
+    isWeightUnit(unit) && !food.hasKnownWeight
 }
 
 // MARK: - Volume Unit Conversion

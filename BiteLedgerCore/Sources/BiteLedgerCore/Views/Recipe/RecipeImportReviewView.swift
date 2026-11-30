@@ -32,10 +32,28 @@ private final class MatchedIngredient: Identifiable, ObservableObject {
     @Published var currentSearchTerm: String
     /// Unit from the most-recently parsed text (may differ from parsed.unit after user edits).
     @Published var editedUnit: String
+    /// The recipe gives a weight (e.g. "200 g") but the matched food has no real serving
+    /// weight, so it's counted as 1 serving until the user edits the line.
+    @Published var needsServingAmount: Bool = false
+    /// Quantity parsed from the current ingredient text — the starting point every time the
+    /// ingredient is (re)matched, so a "1 serving" fallback doesn't stick to the next food.
+    var textQuantity: Double
+
+    /// Matches this ingredient to `food` and resolves its amount from the recipe's unit.
+    func resolve(with food: FoodItem) {
+        quantity = textQuantity
+        matchedFood = food
+        let (gram, bestServing) = resolveGrams(quantity: quantity, unit: editedUnit, food: food)
+        resolvedGramAmount = gram
+        matchedServing = bestServing ?? food.defaultServing
+        needsServingAmount = weightUnitNeedsKnownWeight(unit: editedUnit, food: food)
+        if needsServingAmount { quantity = 1 }   // never "200 g" → 200 servings
+    }
 
     init(parsed: RecipeImportResult.ParsedIngredient) {
         self.parsed = parsed
         self.quantity = parsed.quantity
+        self.textQuantity = parsed.quantity
         self.editedRawText = parsed.rawString
         self.currentSearchTerm = parsed.searchTerm
         self.editedUnit = parsed.unit
@@ -227,7 +245,9 @@ public struct RecipeImportReviewView: View {
                         m.editedRawText = newText
                         m.currentSearchTerm = parsed.searchTerm
                         m.quantity = parsed.quantity
+                        m.textQuantity = parsed.quantity
                         m.editedUnit = parsed.unit
+                        m.needsServingAmount = false
                         m.matchedFood = nil
                         m.matchedServing = nil
                         m.resolvedGramAmount = nil
@@ -482,14 +502,7 @@ public struct RecipeImportReviewView: View {
             }
         }
 
-        m.matchedFood    = food
-        m.matchedServing = food.defaultServing
-
-        let (gramAmount, bestServing) = resolveGrams(
-            quantity: m.quantity, unit: m.editedUnit, food: food
-        )
-        m.resolvedGramAmount = gramAmount
-        if let s = bestServing { m.matchedServing = s }
+        m.resolve(with: food)
     }
 
     /// Looks up an existing FoodItem by USDA code, or fetches full details from USDA and
@@ -691,8 +704,10 @@ private struct IngredientMatchRow: View {
                             ProgressView().scaleEffect(0.7)
                         } else {
                             Image(systemName: matched.skip ? "minus.circle.fill" :
+                                              matched.needsServingAmount ? "exclamationmark.circle.fill" :
                                               matched.matchedFood != nil ? "checkmark.circle.fill" : "questionmark.circle.fill")
                                 .foregroundColor(matched.skip ? .secondary :
+                                                 matched.needsServingAmount ? .orange :
                                                  matched.matchedFood != nil ? .green : .orange)
                         }
                     }
@@ -723,6 +738,11 @@ private struct IngredientMatchRow: View {
                         Text("→ \(food.name)  ·  \(quantityDetail)  ·  \(Int(cal.rounded())) cal")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if matched.needsServingAmount {
+                            Text("\(food.name) has no known weight, so the recipe's amount can't be converted. Counted as 1 serving — tap ✎ and write it in servings (e.g. \"2 servings\").")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
                     } else {
                         Text("Tap to match food")
                             .font(.caption)
@@ -875,15 +895,8 @@ private struct IngredientFoodPickerView: View {
     // MARK: - Food selection
 
     private func selectFood(_ food: FoodItem) {
-        matched.matchedFood = food
-        matched.skip        = false
-        let (gram, bestServing) = resolveGrams(
-            quantity: matched.quantity,
-            unit: matched.editedUnit,
-            food: food
-        )
-        matched.resolvedGramAmount = gram
-        matched.matchedServing     = bestServing ?? food.defaultServing
+        matched.skip = false
+        matched.resolve(with: food)
         onUpdate()
         dismiss()
     }

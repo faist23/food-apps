@@ -2294,3 +2294,41 @@ final class MacroSplitTests: XCTestCase {
         XCTAssertEqual([s.protein, s.carbs, s.fat], [0, 0, 0])
     }
 }
+
+// MARK: - Recipe ingredient matching with placeholder-weight foods
+
+@MainActor
+final class IngredientWeightMatchingTests: XCTestCase {
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema(BiteLedgerSchemaV4.models)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        do { return try ModelContainer(for: schema, configurations: [config]) }
+        catch { throw XCTSkip("SwiftData ModelContainer unavailable. Error: \(error)") }
+    }
+
+    func testGrams_onFoodWithoutRealWeight_areNotConverted() throws {
+        let container = try makeContainer(); let ctx = container.mainContext
+        let food = FoodItem(name: "Chicken Salad", source: "LoseIt Import", nutritionMode: .perServing,
+                            calories: 300, protein: 20, carbs: 5, fat: 20)
+        food.normalizeToPerHundredGrams(gramWeightPerServing: nil)
+        ctx.insert(food)
+        let s = ServingSize.nominal(label: "1 serving"); ctx.insert(s); s.foodItem = food
+
+        let (grams, serving) = resolveGrams(quantity: 200, unit: "g", food: food)
+        XCTAssertNil(grams, "200 g must not become 2 servings via the 100 g placeholder")
+        XCTAssertTrue(serving === s)
+        XCTAssertTrue(weightUnitNeedsKnownWeight(unit: "g", food: food))
+        XCTAssertFalse(weightUnitNeedsKnownWeight(unit: "serving", food: food))
+    }
+
+    func testGrams_onFoodWithRealWeight_stillConvert() throws {
+        let container = try makeContainer(); let ctx = container.mainContext
+        let food = FoodItem(name: "Oats", source: "usda_1", nutritionMode: .per100g,
+                            calories: 380, protein: 13, carbs: 68, fat: 7)
+        ctx.insert(food)
+        let s = ServingSize(label: "1 cup", gramWeight: 80, isDefault: true); ctx.insert(s); s.foodItem = food
+
+        XCTAssertEqual(resolveGrams(quantity: 200, unit: "g", food: food).gramAmount, 200)
+        XCTAssertFalse(weightUnitNeedsKnownWeight(unit: "g", food: food))
+    }
+}
