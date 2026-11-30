@@ -38,6 +38,29 @@ Before shipping any SchemaV2+ change: verify that a SchemaV1 app can open a V2 s
 
 ---
 
+## BiteLedger Performance (large store)
+
+PRs #7–#10 (Nov 2026) made BiteLedger fast with ~86k logs / ~3k foods; see the
+Performance Rules and Device Profiling sections in `BiteLedger/CLAUDE.md`. Next step: a
+BiteLedger-only TestFlight build (no schema change). Remaining items:
+
+### T-PERF-HistorySummary: History all-time summary without loading every log
+**What:** `HistoryView.loadSummary` materializes all 86k `FoodLog`s on a background context
+on each visit (~330 ms, ~600 MB short-lived memory; 80 MB persistent). Either cache the
+summary and invalidate it on log add/edit/delete, or persist a daily summary table.
+**Why:** Heavy for what it computes; the peak during a visit wasn't measured.
+**Don't retry:** `propertiesToFetch` and `fetchOffset` paging (measured worse, 8.6 GB churn).
+**Cons:** The persisted table is a schema change, which needs a joint BiteRecipe release.
+The cache must stay correct after edits.
+**Effort:** M | **Priority:** P3 (not user-visible today)
+
+### T-PERF-SmallFollowups
+- My Foods "last used" lookup for older foods: ~70 ms.
+- Linking a new log to a food with thousands of logs: ~50 ms.
+**Priority:** P3 (polish only)
+
+---
+
 ## P3 — Future
 
 **Meal Planning — on hold (2026-07-20):** Craig tried the shipped Meal Planning flow

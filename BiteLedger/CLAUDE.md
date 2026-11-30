@@ -40,6 +40,11 @@ Views/
 `TodayView` is the root view. It reads `FoodLog` entries for the selected date
 and passes them to `NutritionDashboard` and `MealSection`.
 
+The pinned day header's date text comes from `TodayView.dateDisplayText(for:now:calendar:)`
+(Today / Yesterday / Tomorrow, else "Mon, Nov 30"; a date in another year drops the weekday
+and shows "Nov 30, 2024" so it fits). The date button keeps `.layoutPriority(1)` so the
+calories · streak side never squeezes it. Covered by `HeaderDateTextTests`.
+
 **FDA label views:**
 - `DetailedNutritionView` — full label for daily and meal totals
 - `FoodLogEditView` — full label with live-updating preview as serving/quantity changes
@@ -399,11 +404,20 @@ a completely separate prefix namespace that the seeder never touches.
   (`LoseItFoodIndex`, `FoodHistoryIndex`), create logs unattached
   (`FoodLog.create(..., attach: false)`), insert them, and attach in bulk with `FoodLogLinker`.
   Per-row `FoodHistoryEntry.upsert` fetches and per-log `foodItem` linking are both
-  quadratic: a 59k-row LoseIt import took ~1 h on device; now ~16 s on the simulator.
+  quadratic: a 59k-row LoseIt import took 52+ min on device and failed; now ~40 s on an
+  iPhone 15 (~16 s on the simulator). `LoseItImportView` shows row progress and keeps the
+  screen awake (`isIdleTimerDisabled`) during the import.
   `importLoseIt` is async, yields for progress, pauses autosave, and rolls back on failure.
 - **Bulk paths record history with the log's own date** (`FoodHistoryIndex.record(loggedAt:)`,
   `upsert(loggedAt:)`; dates only move forward). Old imports/restores must never look
   recently eaten. Rows with an unreadable date are skipped — never logged as "now".
+- **`HistoryView.loadSummary` fetches every `FoodLog` on a background context** (`Task.detached`,
+  prefetch `\.foodItem`) to compute all-time days logged / top foods. With 86k logs: ~330 ms off
+  the main thread, 80 MB persistent, but ~600 MB of short-lived SwiftData backing dictionaries
+  per visit. Measured dead ends (Nov 2026) — do NOT retry: `propertiesToFetch` (SwiftData still
+  builds the full backing dictionary per object) and `fetchOffset` paging (each page rescans
+  earlier rows; churn went 2.9 GB → 8.6 GB). A real fix is a cached or persisted daily summary
+  (the persisted option is a schema change → joint release). See TODOS `T-PERF-HistorySummary`.
 - **The meal sheet must not force keyboard focus** — drop `isSearchFocused = false` before
   presenting the meal sheet and do NOT set `isSearchFocused = true` in its `onDismiss`.
   A programmatic refocus restores the search field as first responder mid-dismiss, which
@@ -416,6 +430,31 @@ a completely separate prefix namespace that the seeder never touches.
 - **`TodayView.loadStreak()`** defers to `StreakCalculator.currentStreak` in a `Task` — a
   verified cache costs ~3 indexed COUNT queries; it only walks day-by-day when the cache is
   missing or inconsistent (see Streak Cache below).
+
+---
+
+## Device Profiling (Large Store)
+
+Profile performance on a real device with a **Release** build. A Debug build (one run from
+Xcode) contains `BiteLedger.debug.dylib` in the trace — numbers from it are meaningless.
+
+```bash
+xcodebuild -project BiteLedger.xcodeproj -scheme BiteLedger -configuration Release \
+  -destination 'id=<UDID>' -derivedDataPath <scratch>/devbuild -allowProvisioningUpdates build
+xcrun devicectl device install app --device <UDID> <scratch>/devbuild/Build/Products/Release-iphoneos/BiteLedger.app
+xcrun xctrace record --template 'Time Profiler' --instrument 'Hangs' --instrument 'Data Fetches' \
+  --device <UDID> --time-limit 120s --output app.trace --launch -- com.ridepro.BiteLedger
+```
+
+- Memory: use the `Allocations` template; export the
+  `track[@name="Allocations"]/details/detail[@name="Statistics"]` table (the Allocations List
+  only holds live allocations, so it hides transient churn).
+- Symbolicate with `atos -o <dSYM DWARF> -l <load-addr>`, taking the load address from the
+  `<binary name="BiteLedger" load-addr=...>` element of the time-profile export
+  (`xctrace symbolicate` doesn't find the dSYM).
+- Reference store (Nov 2026): ~86k logs, ~3k foods (2014–2023 LoseIt import + live use).
+  Baselines: launch 0.29 s, My Foods search 0.31 s, History 0.26 s main-thread; Add Food open,
+  All-tab search and logging show no hang.
 
 ---
 
