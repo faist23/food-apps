@@ -80,7 +80,7 @@ fail to open on whichever app launches second.
 - **SchemaV2** — `FoodHistoryEntry` added (shipped feature/v1-ship); lightweight migration from V1. BiteRecipe registers it but never queries it.
 - **SchemaV3** — `MealPlan` + `MealPlanEntry` added (shipped feature/v1-ship); lightweight migration from V2.
 - **SchemaV4** — `MealPlanMeal` + `MealPlanMealItem` added (shipped feature/v1-ship 2026-03-30); lightweight migration from V3. 14 models total.
-- **SchemaV5** — defined in both apps (adds `id: UUID` to `MealPlan`, `MealPlanMeal`, `MealPlanMealItem` for the CSV meal-plan round-trip) but not yet opened: both apps still open SchemaV4. Switching to it requires a coordinated 2-app release.
+- **SchemaV5** — defined in both apps (adds `id: UUID` to `MealPlan`, `MealPlanMeal`, `MealPlanMealItem` for the CSV meal-plan round-trip, and `isNominalWeight: Bool?` to `ServingSize`) but not yet opened: both apps still open SchemaV4. Note the version enums list the same **live** model types, so the store shape follows the live models as soon as either app is rebuilt — any build containing these fields must ship in a coordinated 2-app release.
 
 **Current state:** both apps define `VersionedSchema`s and a `SchemaMigrationPlan`
 (`BiteLedgerMigrationPlan` / `BiteRecipeMigrationPlan`) and open the store with
@@ -135,8 +135,18 @@ fingerprint identically).
 ### ServingSize Rules
 - `label` has the quantity baked in (`"1 cup"`, `"2 cookies"`) — never store
   quantity separately
-- `gramWeight` is `nil` for perServing foods and dimensionless servings (sandwich, slice)
-- `gramWeight` is **never estimated** — if unknown, store `nil`
+- `gramWeight` is **never estimated** from density tables
+- **100 g placeholder:** when a serving's real weight is unknown (manual entry without a
+  weight, LoseIt/CSV import, recipes), the food is stored per-100g with factor 1 (values =
+  per serving) and the serving gets `gramWeight = 100` with `isNominalWeight = true`
+  (`ServingSize.nominal(...)`). The calculator math is then exact per serving.
+- Anything shown to the user or used for unit conversion must use `realGramWeight` /
+  `hasRealGramWeight` (placeholder → nil). Foods with `!hasKnownWeight` are loggable only in
+  their own servings — the serving picker and log editor hide g/oz/volume units for them.
+- Changing a default serving's weight in an editor must go through
+  `FoodItem.setDefaultServingWeight(_:)`, which rescales nutrition across the
+  placeholder ↔ real transition. Never assign `gramWeight` directly there.
+- `NominalWeightBackfill` classifies legacy 100 g servings (`isNominalWeight == nil`) at launch
 - No multipliers stored anywhere — all math is done at calculation time
 - `unit: String?` — stored explicitly at creation time so views never parse it back
   out of `label`. All creation paths must populate this when the unit is known.

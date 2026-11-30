@@ -386,12 +386,13 @@ struct FoodSearchView: View {
                         _ = mostRecentLog?.quantity ?? 1.0
                         
                         let servingSizeString: String
+                        // realGramWeight: never show the 100 g placeholder as a weight.
                         if let recentLog = mostRecentLog,
                            let servingSize = recentLog.servingSize,
-                           let gramWeight = servingSize.gramWeight {
+                           let gramWeight = servingSize.realGramWeight {
                             servingSizeString = "\(servingSize.label) (\(Int(gramWeight))g)"
                         } else if let defaultServing = foodItem.defaultServing,
-                                  let gramWeight = defaultServing.gramWeight {
+                                  let gramWeight = defaultServing.realGramWeight {
                             servingSizeString = "\(defaultServing.label) (\(Int(gramWeight))g)"
                         } else if let defaultServing = foodItem.defaultServing {
                             let label = defaultServing.label
@@ -589,12 +590,13 @@ struct FoodSearchView: View {
                 _ = mostRecentLog?.quantity ?? 1.0
                 let servingSizeString: String
                 
+                // realGramWeight: never show the 100 g placeholder as a weight.
                 if let recentLog = mostRecentLog,
                    let servingSize = recentLog.servingSize,
-                   let gramWeight = servingSize.gramWeight {
+                   let gramWeight = servingSize.realGramWeight {
                     servingSizeString = "\(servingSize.label) (\(Int(gramWeight))g)"
                 } else if let defaultServing = foodItem.defaultServing,
-                          let gramWeight = defaultServing.gramWeight {
+                          let gramWeight = defaultServing.realGramWeight {
                     servingSizeString = "\(defaultServing.label) (\(Int(gramWeight))g)"
                 } else if let defaultServing = foodItem.defaultServing {
                     let label = defaultServing.label
@@ -2083,7 +2085,7 @@ struct FoodItemRow: View {
     }
 
     private func caloriesDisplayText(for foodItem: FoodItem, serving: ServingSize) -> String {
-        if foodItem.nutritionMode == .per100g, let gramWeight = serving.gramWeight, gramWeight > 0 {
+        if foodItem.nutritionMode == .per100g, let gramWeight = serving.realGramWeight {
             let displayCalories = Int(NutritionCalculator.preview(food: foodItem, serving: serving, quantity: 1).calories)
             let gramsText = gramWeight.truncatingRemainder(dividingBy: 1) == 0
                 ? String(Int(gramWeight))

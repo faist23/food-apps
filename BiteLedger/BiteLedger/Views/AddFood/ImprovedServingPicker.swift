@@ -145,6 +145,49 @@ struct ImprovedServingPicker: View {
             self.parsedServingAmount = nil
             self.parsedServingUnit = nil
         }
+
+        // A food with no real gram weight (manual entry without a weight, LoseIt import,
+        // recipe) can only be logged in its own servings — see getAvailableUnits(). Remap a
+        // starting gram/oz/other unit (e.g. from the last log) onto servings.
+        if let food = existingFoodItem, !food.hasKnownWeight {
+            let parsed = ServingSizeParser.parse(product.servingSize)
+            let start = Self.noWeightStart(
+                amount: initialServingAmount ?? parsed?.amount ?? 1,
+                unit: initialUnit.flatMap { ServingUnit.fromAbbreviation($0) } ?? parsed?.unit ?? .serving,
+                ownUnit: Self.noWeightOwnUnit(parsedServingUnit),
+                servingGrams: food.defaultServing?.gramWeight ?? 100
+            )
+            let whole = Int(start.amount)
+            let frac = Fraction.allCases.min(by: {
+                abs($0.rawValue - (start.amount - Double(whole))) < abs($1.rawValue - (start.amount - Double(whole)))
+            }) ?? .zero
+            _wholeNumber = State(initialValue: whole)
+            _fraction = State(initialValue: frac)
+            _selectedUnit = State(initialValue: start.unit)
+        }
+    }
+
+    /// The serving's own unit, if it's one that resolves by serving count (not weight).
+    static func noWeightOwnUnit(_ parsedServingUnit: ServingUnit?) -> ServingUnit? {
+        guard let u = parsedServingUnit, u != .serving, u != .gram, u != .ounce, u != .pound else { return nil }
+        return u
+    }
+
+    /// Maps a starting (amount, unit) for a food with no real weight onto a valid unit:
+    /// `.serving` or the serving's own unit. Grams/ounces convert through the food's
+    /// placeholder serving weight — the same basis the previous log's nutrition used —
+    /// so re-logging "the same as last time" gives the same calories. Any other unit
+    /// can't be converted meaningfully, so the amount is kept as a serving count.
+    static func noWeightStart(
+        amount: Double, unit: ServingUnit, ownUnit: ServingUnit?, servingGrams: Double
+    ) -> (amount: Double, unit: ServingUnit) {
+        if unit == .serving || unit == ownUnit { return (amount, unit) }
+        let grams = max(servingGrams, 0.001)
+        switch unit {
+        case .gram:  return (amount / grams, .serving)
+        case .ounce: return (amount * 28.3495 / grams, .serving)
+        default:     return (amount, .serving)
+        }
     }
 
     private var amountValue: Double {
@@ -794,6 +837,14 @@ struct ImprovedServingPicker: View {
     }
     
     private func getAvailableUnits() -> [ServingUnit] {
+        // No real gram weight → only serving-count units are meaningful. Weight and
+        // volume conversions would apply density math to per-serving values.
+        if let food = existingFoodItem, !food.hasKnownWeight {
+            var units: [ServingUnit] = [.serving]
+            if let own = Self.noWeightOwnUnit(parsedServingUnit) { units.append(own) }
+            return units
+        }
+
         var units: [ServingUnit] = []
         
         // If we have an existing FoodItem with custom portions, prioritize showing those

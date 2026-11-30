@@ -238,7 +238,52 @@ public final class FoodItem {
         nutritionMode       = .per100g
     }
 
+    /// Applies a new default-serving weight entered by the user in an editor, keeping
+    /// nutrition correct across the placeholder ↔ real-weight transition.
+    ///
+    /// Call AFTER writing the editor's nutrition fields to the food (they are in the food's
+    /// current stored basis). `nil` means the user left the weight blank.
+    ///
+    /// - placeholder/unknown → real w: values were per serving (factor 1) → ×(100 / w).
+    /// - real w → blank: values were per 100 g → ×(w / 100), and the serving becomes the
+    ///   100 g placeholder (1 serving ≡ 100 g of per-serving values).
+    /// - real → real: per-100g values are unchanged; only the serving's weight changes.
+    /// - placeholder → blank: nothing changes.
+    public func setDefaultServingWeight(_ newGrams: Double?) {
+        guard let serving = defaultServing else { return }
+        let oldReal = serving.realGramWeight
+        let newReal = newGrams.flatMap { $0 > 0 ? $0 : nil }
+
+        switch (oldReal, newReal) {
+        case (nil, let w?):
+            if nutritionMode == .per100g || serving.gramWeight == nil {
+                // Stored values are per serving (placeholder basis or perServing mode).
+                normalizeToPerHundredGrams(gramWeightPerServing: w)
+            }
+            serving.gramWeight = w
+            serving.isNominalWeight = false
+        case (let w?, nil):
+            if nutritionMode == .per100g {
+                normalizeToPerHundredGrams(gramWeightPerServing: 100.0 * 100.0 / w)
+            }
+            serving.gramWeight = 100.0
+            serving.isNominalWeight = true
+        case (_?, let w?):
+            serving.gramWeight = w
+            serving.isNominalWeight = false
+        case (nil, nil):
+            break
+        }
+    }
+
     // MARK: Computed Helpers
+
+    /// True when at least one serving has a real (not placeholder) gram weight, i.e. the
+    /// food can be logged by weight or converted to other units. False for foods known only
+    /// by serving (manual entries without a weight, LoseIt imports, recipes).
+    public var hasKnownWeight: Bool {
+        servingSizes.contains { $0.hasRealGramWeight }
+    }
 
     /// The default serving size for display in pickers and search results.
     public var defaultServing: ServingSize? {

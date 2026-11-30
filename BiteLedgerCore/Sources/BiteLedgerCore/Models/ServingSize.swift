@@ -33,10 +33,18 @@ public final class ServingSize {
     ///
     /// Rules:
     ///   - Set for per100g foods when gram weight is known from a data source
-    ///   - Always nil for perServing foods
     ///   - Never estimated using generic density tables
-    ///   - Never faked — if you don't know it, store nil
+    ///   - When the real weight is unknown but the food is stored per-100g (manual entry,
+    ///     LoseIt/CSV import, recipes), this holds a **100 g placeholder** so
+    ///     `NutritionCalculator` math stays correct (1 serving ≡ 100 g of per-serving values),
+    ///     and `isNominalWeight` is true. Use `hasRealGramWeight` / `realGramWeight` for
+    ///     anything shown to the user or used for unit conversion.
     public var gramWeight: Double?
+
+    /// True when `gramWeight` is the 100 g placeholder, not a real weight.
+    /// nil = not yet classified (legacy rows; see `NominalWeightBackfill`) or a real weight.
+    /// Added in SchemaV5 (nullable → lightweight migration).
+    public var isNominalWeight: Bool? = nil
 
     /// True for the serving shown by default in search results and log pickers.
     /// Exactly one ServingSize per FoodItem should have isDefault = true.
@@ -64,7 +72,8 @@ public final class ServingSize {
         sortOrder: Int = 0,
         dateAdded: Date = Date(),
         unit: String? = nil,
-        amount: Double = 1.0
+        amount: Double = 1.0,
+        isNominalWeight: Bool? = nil
     ) {
         self.id = id
         self.label = label
@@ -74,22 +83,44 @@ public final class ServingSize {
         self.dateAdded = dateAdded
         self.unit = unit
         self.amount = amount
+        self.isNominalWeight = isNominalWeight
     }
 
     // MARK: Computed
+
+    /// True when this serving has a real (not placeholder) gram weight.
+    public var hasRealGramWeight: Bool { realGramWeight != nil }
+
+    /// The gram weight if it's real; nil when unknown or the 100 g placeholder.
+    public var realGramWeight: Double? {
+        guard let gw = gramWeight, gw > 0, isNominalWeight != true else { return nil }
+        return gw
+    }
+
+    /// Creates the 100 g placeholder serving for a food whose real serving weight is
+    /// unknown but whose nutrition is stored per-100g with factor 1 (values = per serving).
+    public static func nominal(
+        label: String,
+        isDefault: Bool = true,
+        sortOrder: Int = 0,
+        unit: String? = nil
+    ) -> ServingSize {
+        ServingSize(label: label, gramWeight: 100.0, isDefault: isDefault,
+                    sortOrder: sortOrder, unit: unit, isNominalWeight: true)
+    }
 
     /// Grams per single unit of this serving.
     /// e.g. for "2 cookies (30g)": gramWeight=30, amount=2 → gramsPerUnit=15
     /// nil when gramWeight is unknown.
     public var gramsPerUnit: Double? {
-        guard let gw = gramWeight, amount > 0 else { return nil }
+        guard let gw = realGramWeight, amount > 0 else { return nil }
         return gw / amount
     }
 
     /// Supplementary display string showing gram weight if known.
     /// Example: "1 cup (42g)" or just "1 sandwich"
     public var displayLabel: String {
-        if let grams = gramWeight {
+        if let grams = realGramWeight {
             let formatted = grams.truncatingRemainder(dividingBy: 1) == 0
                 ? String(Int(grams))
                 : String(format: "%.1f", grams)

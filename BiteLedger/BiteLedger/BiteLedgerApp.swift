@@ -109,6 +109,7 @@ struct SafeContentView: View {
                     await backfillStaleLogs(container: modelContainer)
                     await backfillServingAmounts(container: modelContainer)
                     await normalizeExistingPerServingFoods(container: modelContainer)
+                    await classifyNominalServingWeights(container: modelContainer)
                     await backfillFoodLogGramAmounts(container: modelContainer)
                     await fixLoseItGramUnitFoods(container: modelContainer)
                     await backfillFoodHistory(container: modelContainer)
@@ -255,6 +256,8 @@ private func normalizeExistingPerServingFoods(container: ModelContainer) async {
                 // Ensure all servings for this food have gramWeight set
                 if let serving = defaultServing, serving.gramWeight == nil {
                     serving.gramWeight = effectiveGrams
+                    // No real or estimated weight → this is the 100 g placeholder.
+                    serving.isNominalWeight = (gramWeight == nil)
                 }
             }
             print("✅ normalizeExistingPerServingFoods: normalized \(perServingFoods.count) food(s)")
@@ -263,6 +266,23 @@ private func normalizeExistingPerServingFoods(container: ModelContainer) async {
         try context.save()
     } catch {
         print("⚠️ normalizeExistingPerServingFoods failed: \(error)")
+    }
+}
+
+/// SchemaV5: classify legacy 100 g servings as placeholder vs real weight.
+/// No completion flag needed — after the first pass there are no unclassified 100 g
+/// servings left, so the fetch returns nothing.
+@MainActor
+private func classifyNominalServingWeights(container: ModelContainer) async {
+    let context = container.mainContext
+    do {
+        let count = try NominalWeightBackfill.run(in: context)
+        if count > 0 {
+            try context.save()
+            print("✅ classifyNominalServingWeights: classified \(count) serving(s)")
+        }
+    } catch {
+        print("⚠️ classifyNominalServingWeights failed: \(error)")
     }
 }
 

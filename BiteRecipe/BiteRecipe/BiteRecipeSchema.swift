@@ -114,6 +114,8 @@ enum BiteRecipeSchemaV4: VersionedSchema {
 
 // MARK: - SchemaV5 (T-12-RestoreUpdate — id: UUID on MealPlan/MealPlanMeal/MealPlanMealItem)
 //
+// Also adds `ServingSize.isNominalWeight: Bool?` (nullable — lightweight).
+//
 // Must match BiteLedgerSchemaV5 exactly (same models, same order, same version).
 //
 enum BiteRecipeSchemaV5: VersionedSchema {

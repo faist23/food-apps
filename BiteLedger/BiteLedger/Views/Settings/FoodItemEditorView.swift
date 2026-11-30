@@ -121,7 +121,8 @@ struct FoodItemEditorView: View {
         
         // Base serving
         _servingDescription = State(initialValue: foodItem.defaultServing?.label ?? "serving")
-        _gramsPerServing = State(initialValue: foodItem.defaultServing?.gramWeight.map { String(format: "%.0f", $0) } ?? "")
+        // realGramWeight: the 100 g placeholder shows as blank ("weight unknown").
+        _gramsPerServing = State(initialValue: foodItem.defaultServing?.realGramWeight.map { String(format: "%.0f", $0) } ?? "")
     }
 
     private var isValid: Bool {
@@ -296,7 +297,7 @@ struct FoodItemEditorView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(servingSize.label)
                                         .font(.subheadline)
-                                    if let gramWeight = servingSize.gramWeight {
+                                    if let gramWeight = servingSize.realGramWeight {
                                         Text("\(String(format: "%.0f", gramWeight))g")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
@@ -876,7 +877,9 @@ struct FoodItemEditorView: View {
 
             let newGramWeight = gramsPerServing.isEmpty ? nil : Double(gramsPerServing)
             defaultServing.label = servingDescription
-            defaultServing.gramWeight = newGramWeight
+            // Handles placeholder ↔ real-weight transitions with the matching nutrition
+            // rescale (nutrition fields above are already written in the stored basis).
+            validFood.setDefaultServingWeight(newGramWeight)
 
             // Always keep unit in sync with the label so resolvedQuantity stays correct.
             let newUnit = ServingSizeParser.parse(servingDescription).flatMap {
