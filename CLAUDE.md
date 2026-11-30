@@ -147,6 +147,9 @@ fingerprint identically).
   `FoodItem.setDefaultServingWeight(_:)`, which rescales nutrition across the
   placeholder ↔ real transition. Never assign `gramWeight` directly there.
 - `NominalWeightBackfill` classifies legacy 100 g servings (`isNominalWeight == nil`) at launch
+- Copying reference nutrients (USDA/OFF per-100g, FatSecret per-serving) onto a food without a
+  real weight must scale by calories (`NutritionCalculator.calorieMatchedScale`), never copy
+  per-100g values — its numbers are per serving. See `NutritionEnrichmentView.extractValues`.
 - No multipliers stored anywhere — all math is done at calculation time
 - `unit: String?` — stored explicitly at creation time so views never parse it back
   out of `label`. All creation paths must populate this when the unit is known.

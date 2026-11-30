@@ -2076,3 +2076,103 @@ final class NominalWeightTests: XCTestCase {
         XCTAssertEqual(ImprovedServingPicker.noWeightOwnUnit(.cup), .cup)
     }
 }
+
+// MARK: - Nutrition enrichment basis Tests (placeholder-weight foods)
+
+@MainActor
+final class NutritionEnrichmentExtractTests: XCTestCase {
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema(BiteLedgerSchemaV4.models)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        do {
+            return try ModelContainer(for: schema, configurations: [config])
+        } catch {
+            throw XCTSkip("SwiftData ModelContainer unavailable in this test environment. Error: \(error)")
+        }
+    }
+
+    /// 300 cal per serving, no known weight (stored like ManualFoodEntryView / LoseIt import).
+    private func placeholderFood(in ctx: ModelContext, calories: Double = 300) -> FoodItem {
+        let food = FoodItem(name: "Club Sandwich", source: "Manual", nutritionMode: .perServing,
+                            calories: calories, protein: 20, carbs: 30, fat: 10)
+        food.normalizeToPerHundredGrams(gramWeightPerServing: nil)
+        ctx.insert(food)
+        let s = ServingSize.nominal(label: "1 sandwich"); ctx.insert(s); s.foodItem = food
+        return food
+    }
+
+    /// per-100g food with a real 50 g serving: 200 cal / 100 g.
+    private func realWeightFood(in ctx: ModelContext) -> FoodItem {
+        let food = FoodItem(name: "Granola Bar", source: "usda_1", nutritionMode: .per100g,
+                            calories: 200, protein: 5, carbs: 30, fat: 8)
+        ctx.insert(food)
+        let s = ServingSize(label: "1 bar", gramWeight: 50, isDefault: true); ctx.insert(s); s.foodItem = food
+        return food
+    }
+
+    /// USDA-style per-100 g source: 250 cal, 0.5 g sodium (= 500 mg), 0.000002 g vit D (= 2 mcg).
+    private let usda = Nutriments(energyKcal100g: FlexibleDouble(250),
+                                  sodium100g: FlexibleDouble(0.5),
+                                  vitaminD100g: FlexibleDouble(0.000002))
+
+    func testPlaceholderFood_per100gSource_isScaledByCalories() throws {
+        let container = try makeContainer()
+        let food = placeholderFood(in: container.mainContext)
+
+        let r = NutritionEnrichmentView.extractValues(from: usda, for: food)
+
+        // 300 cal serving ≡ 120 g of a 250 cal/100 g food → ×1.2
+        XCTAssertTrue(r.scaledByCalories)
+        XCTAssertEqual(r.sodium ?? -1, 600, accuracy: 0.001, "was copied as 500 (per 100 g) before the fix")
+        XCTAssertEqual(r.vitaminD ?? -1, 2.4, accuracy: 0.0001)
+    }
+
+    func testRealWeightPer100gFood_per100gSource_isCopiedUnscaled() throws {
+        let container = try makeContainer()
+        let food = realWeightFood(in: container.mainContext)
+
+        let r = NutritionEnrichmentView.extractValues(from: usda, for: food)
+
+        XCTAssertFalse(r.scaledByCalories)
+        XCTAssertEqual(r.sodium ?? -1, 500, accuracy: 0.001)
+    }
+
+    func testRealWeightPer100gFood_perServingSource_scalesUpByGrams() throws {
+        let container = try makeContainer()
+        let food = realWeightFood(in: container.mainContext)   // 50 g serving
+        let fatSecret = Nutriments(energyKcalServing: FlexibleDouble(100),
+                                   sodiumServing: FlexibleDouble(0.1))  // 100 mg per serving
+
+        let r = NutritionEnrichmentView.extractValues(from: fatSecret, for: food)
+
+        XCTAssertEqual(r.sodium ?? -1, 200, accuracy: 0.001, "100 mg per 50 g → 200 mg per 100 g")
+    }
+
+    func testPlaceholderFood_perServingSource_isScaledByCalories() throws {
+        let container = try makeContainer()
+        let food = placeholderFood(in: container.mainContext)   // 300 cal
+        let fatSecret = Nutriments(energyKcalServing: FlexibleDouble(150),
+                                   sodiumServing: FlexibleDouble(0.2))  // 200 mg per 150 cal serving
+
+        let r = NutritionEnrichmentView.extractValues(from: fatSecret, for: food)
+
+        XCTAssertTrue(r.scaledByCalories)
+        XCTAssertEqual(r.sodium ?? -1, 400, accuracy: 0.001)
+    }
+
+    func testPlaceholderFood_withNoCalories_extractsNothing() throws {
+        let container = try makeContainer()
+        let food = placeholderFood(in: container.mainContext, calories: 0)
+
+        let r = NutritionEnrichmentView.extractValues(from: usda, for: food)
+
+        XCTAssertNil(r.sodium, "no calorie basis → no guess")
+    }
+
+    func testCalorieMatchedScale() {
+        XCTAssertEqual(NutritionCalculator.calorieMatchedScale(servingCalories: 300, sourceCalories: 250) ?? -1, 1.2, accuracy: 0.0001)
+        XCTAssertNil(NutritionCalculator.calorieMatchedScale(servingCalories: 0, sourceCalories: 250))
+        XCTAssertNil(NutritionCalculator.calorieMatchedScale(servingCalories: 300, sourceCalories: 0))
+    }
+}

@@ -423,6 +423,19 @@ public struct NutritionCalculator {
         return caloriesPer100g * gramWeight / 100.0
     }
 
+    /// Scale factor that maps a reference food's nutrients onto one serving of a food
+    /// whose serving weight is unknown, by matching calories: one serving is treated as
+    /// the amount of the reference food with the same calories.
+    ///
+    /// `sourceCalories` is the reference amount's calories (per 100 g, or per its serving);
+    /// multiply that amount's nutrients by the result to get per-serving values.
+    /// Returns nil when either calorie value is missing/zero (no basis to scale on).
+    /// Same approach as the LoseIt enrichment import (`calPerServing / caloriesPer100g`).
+    public static func calorieMatchedScale(servingCalories: Double, sourceCalories: Double) -> Double? {
+        guard servingCalories > 0, sourceCalories > 0 else { return nil }
+        return servingCalories / sourceCalories
+    }
+
     /// Converts an absolute nutrient value consumed over `gramAmount` grams into its
     /// per-100g equivalent. The inverse of `perPortionCalories` — used to build
     /// per-100g `ProductInfo` display data from an already-logged amount.
