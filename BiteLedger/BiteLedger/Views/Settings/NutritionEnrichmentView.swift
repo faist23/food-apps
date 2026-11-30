@@ -33,6 +33,7 @@ struct NutritionEnrichmentView: View {
     @State private var isFetchingDetails = false
     @State private var detailedProduct: ProductInfo?
     @State private var enrichmentFields: [EnrichmentField] = []
+    @State private var scaledByCalories = false
 
     init(foodItem: FoodItem, onEnriched: @escaping () -> Void) {
         self.foodItem = foodItem
@@ -191,7 +192,11 @@ struct NutritionEnrichmentView: View {
                 } header: {
                     Text("Missing fields to fill in")
                 } footer: {
-                    Text("Only empty fields are shown. Existing values will not be overwritten.")
+                    if scaledByCalories {
+                        Text("This food has no known serving weight, so values are estimated by matching calories: one serving is treated as the amount of \(product.displayName) with the same calories. Only empty fields are shown. Existing values will not be overwritten.")
+                    } else {
+                        Text("Only empty fields are shown. Existing values will not be overwritten.")
+                    }
                 }
             }
             .listStyle(.insetGrouped)
@@ -355,9 +360,8 @@ struct NutritionEnrichmentView: View {
     private func buildEnrichmentFields(from product: ProductInfo) -> [EnrichmentField] {
         guard let nutriments = product.nutriments else { return [] }
 
-        let gramWeight = foodItem.defaultServing?.gramWeight
-        let mode = foodItem.nutritionMode
-        let extracted = extractValues(from: nutriments, mode: mode, gramWeight: gramWeight)
+        let extracted = Self.extractValues(from: nutriments, for: foodItem)
+        scaledByCalories = extracted.scaledByCalories
 
         var fields: [EnrichmentField] = []
 
@@ -395,7 +399,7 @@ struct NutritionEnrichmentView: View {
 
     // MARK: - Unit Extraction
 
-    private struct ExtractedValues {
+    struct ExtractedValues {
         var saturatedFat: Double?
         var transFat: Double?
         var monounsaturatedFat: Double?
@@ -419,105 +423,98 @@ struct NutritionEnrichmentView: View {
         var magnesium: Double?
         var zinc: Double?
         var caffeine: Double?
+        /// True when values were estimated by matching calories (food has no real weight).
+        var scaledByCalories = false
     }
 
-    /// Extracts nutrient values from a ProductInfo's Nutriments, converting to the units
-    /// FoodItem expects for its nutritionMode:
-    ///   - per100g:   values are per 100g (mg/100g, mcg/100g, g/100g)
-    ///   - perServing: values are per 1 default serving (mg, mcg, g)
-    private func extractValues(from n: Nutriments, mode: NutritionMode, gramWeight: Double?) -> ExtractedValues {
-        let hasPer100g    = (n.energyKcal100g?.value ?? 0) > 0
-        let hasPerServing = (n.energyKcalServing?.value ?? 0) > 0
+    /// Extracts nutrient values from a ProductInfo's Nutriments into the basis the food's
+    /// numbers are stored in, so they can be written straight onto the FoodItem.
+    ///
+    /// Target basis:
+    ///   - per100g food WITH a real default-serving weight → per 100 g
+    ///   - anything else → per 1 default serving. That includes per100g foods whose
+    ///     serving weight is the 100 g placeholder (manual/LoseIt/recipe): their numbers
+    ///     are per serving, so per-100g source data must be scaled, not copied.
+    ///
+    /// Without a real weight, per-100g ↔ per-serving can't be converted by grams, so the
+    /// source is scaled by calories (`NutritionCalculator.calorieMatchedScale`).
+    static func extractValues(from n: Nutriments, for food: FoodItem) -> ExtractedValues {
+        let cal100g     = n.energyKcal100g?.value ?? 0
+        let calServing  = n.energyKcalServing?.value ?? 0
+        let hasPer100g    = cal100g > 0
+        let hasPerServing = calServing > 0
+        let realGrams = food.defaultServing?.realGramWeight
 
-        var r = ExtractedValues()
-
-        switch mode {
-
-        case .per100g:
-            if hasPer100g {
-                // Source is per-100g, target is per-100g.
-                // Nutriments stores: g/100g for grams, g/100g for mg nutrients (÷1000), g/100g for mcg (÷1_000_000)
-                // FoodItem expects: g/100g for grams, mg/100g for mg nutrients, mcg/100g for mcg nutrients
-                r.saturatedFat       = n.saturatedFat100g?.value                    // g/100g
-                r.transFat           = n.transFat100g?.value                        // g/100g
-                r.monounsaturatedFat = n.monounsaturatedFat100g?.value              // g/100g
-                r.polyunsaturatedFat = n.polyunsaturatedFat100g?.value              // g/100g
-                r.fiber              = n.fiber100g?.value                           // g/100g
-                r.sugar              = n.sugars100g?.value                          // g/100g
-                r.cholesterol        = n.cholesterol100g.map { $0.value * 1000 }    // g→mg per 100g
-                r.sodium             = n.sodium100g.map { $0.value * 1000 }         // g→mg per 100g
-                r.vitaminA           = n.vitaminA100g.map { $0.value * 1_000_000 }  // g→mcg per 100g
-                r.vitaminC           = n.vitaminC100g.map { $0.value * 1000 }       // g→mg per 100g
-                r.vitaminD           = n.vitaminD100g.map { $0.value * 1_000_000 }  // g→mcg per 100g
-                r.vitaminE           = n.vitaminE100g.map { $0.value * 1000 }       // g→mg per 100g
-                r.vitaminK           = n.vitaminK100g.map { $0.value * 1_000_000 }  // g→mcg per 100g
-                r.vitaminB6          = n.vitaminB6100g.map { $0.value * 1000 }      // g→mg per 100g
-                r.vitaminB12         = n.vitaminB12100g.map { $0.value * 1_000_000 }// g→mcg per 100g
-                r.folate             = n.folate100g.map { $0.value * 1_000_000 }    // g→mcg per 100g
-                r.choline            = n.choline100g.map { $0.value * 1000 }        // g→mg per 100g
-                r.calcium            = n.calcium100g.map { $0.value * 1000 }        // g→mg per 100g
-                r.iron               = n.iron100g.map { $0.value * 1000 }           // g→mg per 100g
-                r.potassium          = n.potassium100g.map { $0.value * 1000 }      // g→mg per 100g
-                r.magnesium          = n.magnesium100g.map { $0.value * 1000 }      // g→mg per 100g
-                r.zinc               = n.zinc100g.map { $0.value * 1000 }           // g→mg per 100g
-                r.caffeine           = n.caffeine100g.map { $0.value * 1000 }       // g→mg per 100g
-            } else if hasPerServing, let gw = gramWeight, gw > 0 {
-                // Source is per-serving (FatSecret), target is per-100g — scale up
-                let factor = 100.0 / gw
-                r.saturatedFat = n.saturatedFatServing.map { $0.value * factor }
-                r.fiber        = n.fiberServing.map { $0.value * factor }
-                r.sugar        = n.sugarsServing.map { $0.value * factor }
-                r.sodium       = n.sodiumServing.map { $0.value * factor * 1000 }   // g→mg, scale to /100g
-                r.potassium    = n.potassiumServing.map { $0.value * factor }        // already mg, scale to /100g
-                r.cholesterol  = n.cholesterolServing.map { $0.value * factor }      // already mg, scale to /100g
-                r.calcium      = n.calciumServing.map { $0.value * factor }          // already mg, scale to /100g
-                r.iron         = n.ironServing.map { $0.value * factor }             // already mg, scale to /100g
-                r.vitaminA     = n.vitaminAServing.map { $0.value * factor }         // already mcg, scale to /100g
-                r.vitaminC     = n.vitaminCServing.map { $0.value * factor }         // already mg, scale to /100g
-            }
-
-        case .perServing:
-            if hasPerServing {
-                // Source has per-serving data. FatSecret specific: sodiumServing is in g, others are mg/mcg.
-                r.saturatedFat = n.saturatedFatServing?.value               // g/serving
-                r.fiber        = n.fiberServing?.value                      // g/serving
-                r.sugar        = n.sugarsServing?.value                     // g/serving
-                r.sodium       = n.sodiumServing.map { $0.value * 1000 }    // g→mg per serving
-                r.potassium    = n.potassiumServing?.value                   // mg/serving (FatSecret)
-                r.cholesterol  = n.cholesterolServing?.value                 // mg/serving (FatSecret)
-                r.calcium      = n.calciumServing?.value                     // mg/serving (FatSecret %DV→mg)
-                r.iron         = n.ironServing?.value                        // mg/serving (FatSecret %DV→mg)
-                r.vitaminA     = n.vitaminAServing?.value                    // mcg/serving (FatSecret %DV→mcg)
-                r.vitaminC     = n.vitaminCServing?.value                    // mg/serving (FatSecret %DV→mg)
-            } else if hasPer100g, let gw = gramWeight, gw > 0 {
-                // Source is per-100g (USDA/OFf), target is per-serving — scale down
-                let factor = gw / 100.0
-                r.saturatedFat       = n.saturatedFat100g.map { $0.value * factor }
-                r.transFat           = n.transFat100g.map { $0.value * factor }
-                r.monounsaturatedFat = n.monounsaturatedFat100g.map { $0.value * factor }
-                r.polyunsaturatedFat = n.polyunsaturatedFat100g.map { $0.value * factor }
-                r.fiber              = n.fiber100g.map { $0.value * factor }
-                r.sugar              = n.sugars100g.map { $0.value * factor }
-                r.cholesterol        = n.cholesterol100g.map { $0.value * factor * 1000 }
-                r.sodium             = n.sodium100g.map { $0.value * factor * 1000 }
-                r.vitaminA           = n.vitaminA100g.map { $0.value * factor * 1_000_000 }
-                r.vitaminC           = n.vitaminC100g.map { $0.value * factor * 1000 }
-                r.vitaminD           = n.vitaminD100g.map { $0.value * factor * 1_000_000 }
-                r.vitaminE           = n.vitaminE100g.map { $0.value * factor * 1000 }
-                r.vitaminK           = n.vitaminK100g.map { $0.value * factor * 1_000_000 }
-                r.vitaminB6          = n.vitaminB6100g.map { $0.value * factor * 1000 }
-                r.vitaminB12         = n.vitaminB12100g.map { $0.value * factor * 1_000_000 }
-                r.folate             = n.folate100g.map { $0.value * factor * 1_000_000 }
-                r.choline            = n.choline100g.map { $0.value * factor * 1000 }
-                r.calcium            = n.calcium100g.map { $0.value * factor * 1000 }
-                r.iron               = n.iron100g.map { $0.value * factor * 1000 }
-                r.potassium          = n.potassium100g.map { $0.value * factor * 1000 }
-                r.magnesium          = n.magnesium100g.map { $0.value * factor * 1000 }
-                r.zinc               = n.zinc100g.map { $0.value * factor * 1000 }
-                r.caffeine           = n.caffeine100g.map { $0.value * factor * 1000 }
-            }
+        // per100g food with a real weight: target is per 100 g.
+        if food.nutritionMode == .per100g, let gw = realGrams {
+            if hasPer100g { return fromPer100g(n, factor: 1.0) }
+            if hasPerServing { return fromServing(n, factor: 100.0 / gw) }   // FatSecret → scale up
+            return ExtractedValues()
         }
 
+        // Target is per serving.
+        if let gw = realGrams {
+            if hasPerServing { return fromServing(n, factor: 1.0) }
+            if hasPer100g { return fromPer100g(n, factor: gw / 100.0) }      // USDA/OFF → scale down
+            return ExtractedValues()
+        }
+
+        // No real weight: match calories. food.calories is per serving in this basis.
+        if hasPer100g,
+           let scale = NutritionCalculator.calorieMatchedScale(servingCalories: food.calories, sourceCalories: cal100g) {
+            var r = fromPer100g(n, factor: scale); r.scaledByCalories = true; return r
+        }
+        if hasPerServing,
+           let scale = NutritionCalculator.calorieMatchedScale(servingCalories: food.calories, sourceCalories: calServing) {
+            var r = fromServing(n, factor: scale); r.scaledByCalories = true; return r
+        }
+        return ExtractedValues()
+    }
+
+    /// Per-100g source (USDA / Open Food Facts). Nutriments stores everything in grams per
+    /// 100 g; FoodItem expects g, mg or mcg. `factor` rescales to the target basis.
+    private static func fromPer100g(_ n: Nutriments, factor f: Double) -> ExtractedValues {
+        var r = ExtractedValues()
+        r.saturatedFat       = n.saturatedFat100g.map       { $0.value * f }
+        r.transFat           = n.transFat100g.map           { $0.value * f }
+        r.monounsaturatedFat = n.monounsaturatedFat100g.map { $0.value * f }
+        r.polyunsaturatedFat = n.polyunsaturatedFat100g.map { $0.value * f }
+        r.fiber              = n.fiber100g.map              { $0.value * f }
+        r.sugar              = n.sugars100g.map             { $0.value * f }
+        r.cholesterol        = n.cholesterol100g.map { $0.value * f * 1000 }       // g→mg
+        r.sodium             = n.sodium100g.map      { $0.value * f * 1000 }       // g→mg
+        r.vitaminA           = n.vitaminA100g.map    { $0.value * f * 1_000_000 }  // g→mcg
+        r.vitaminC           = n.vitaminC100g.map    { $0.value * f * 1000 }       // g→mg
+        r.vitaminD           = n.vitaminD100g.map    { $0.value * f * 1_000_000 }  // g→mcg
+        r.vitaminE           = n.vitaminE100g.map    { $0.value * f * 1000 }       // g→mg
+        r.vitaminK           = n.vitaminK100g.map    { $0.value * f * 1_000_000 }  // g→mcg
+        r.vitaminB6          = n.vitaminB6100g.map   { $0.value * f * 1000 }       // g→mg
+        r.vitaminB12         = n.vitaminB12100g.map  { $0.value * f * 1_000_000 }  // g→mcg
+        r.folate             = n.folate100g.map      { $0.value * f * 1_000_000 }  // g→mcg
+        r.choline            = n.choline100g.map     { $0.value * f * 1000 }       // g→mg
+        r.calcium            = n.calcium100g.map     { $0.value * f * 1000 }       // g→mg
+        r.iron               = n.iron100g.map        { $0.value * f * 1000 }       // g→mg
+        r.potassium          = n.potassium100g.map   { $0.value * f * 1000 }       // g→mg
+        r.magnesium          = n.magnesium100g.map   { $0.value * f * 1000 }       // g→mg
+        r.zinc               = n.zinc100g.map        { $0.value * f * 1000 }       // g→mg
+        r.caffeine           = n.caffeine100g.map    { $0.value * f * 1000 }       // g→mg
+        return r
+    }
+
+    /// Per-serving source (FatSecret): sodium is in g, the minerals/vitamins are already
+    /// mg/mcg. `factor` rescales to the target basis.
+    private static func fromServing(_ n: Nutriments, factor f: Double) -> ExtractedValues {
+        var r = ExtractedValues()
+        r.saturatedFat = n.saturatedFatServing.map { $0.value * f }
+        r.fiber        = n.fiberServing.map        { $0.value * f }
+        r.sugar        = n.sugarsServing.map       { $0.value * f }
+        r.sodium       = n.sodiumServing.map       { $0.value * f * 1000 }   // g→mg
+        r.potassium    = n.potassiumServing.map    { $0.value * f }
+        r.cholesterol  = n.cholesterolServing.map  { $0.value * f }
+        r.calcium      = n.calciumServing.map      { $0.value * f }
+        r.iron         = n.ironServing.map         { $0.value * f }
+        r.vitaminA     = n.vitaminAServing.map     { $0.value * f }
+        r.vitaminC     = n.vitaminCServing.map     { $0.value * f }
         return r
     }
 
