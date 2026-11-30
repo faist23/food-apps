@@ -156,7 +156,7 @@ struct SettingsView: View {
                     backfillMicronutrients()
                 }
             } message: {
-                Text("This fills in missing micronutrient values (vitamins, minerals, caffeine) in your food logs using each log's linked food item. Calories, protein, carbs, and fat are never changed. Use this after running the LoseIt enrichment tool.")
+                Text("This fills in missing micronutrient values (vitamins, minerals, caffeine) in your food logs using each log's linked food item. Calories, protein, carbs, and fat are never changed, and logs whose food has been edited since they were logged are skipped. Use this after running the LoseIt enrichment tool.")
             }
             .alert("Backfill Complete", isPresented: $showingBackfillResult) {
                 Button("OK", role: .cancel) { }
@@ -194,7 +194,7 @@ struct SettingsView: View {
             // Create default preferences
             let newPrefs = UserPreferences()
             modelContext.insert(newPrefs)
-            try? modelContext.save()
+            modelContext.saveOrLog()
         }
     }
     
@@ -203,7 +203,7 @@ struct SettingsView: View {
             prefs.pinnedNutrient = pinnedNutrient?.rawValue
             prefs.showMacroBalanceTile = showMacroBalance
             prefs.goals = goals
-            try? modelContext.save()
+            modelContext.saveOrLog()
         } else {
             let newPrefs = UserPreferences(
                 pinnedNutrient: pinnedNutrient?.rawValue,
@@ -211,7 +211,7 @@ struct SettingsView: View {
             )
             newPrefs.goals = goals
             modelContext.insert(newPrefs)
-            try? modelContext.save()
+            modelContext.saveOrLog()
         }
     }
     
@@ -220,64 +220,40 @@ struct SettingsView: View {
 
         let backfillContainer = modelContext.container
         Task {
-            let updatedCount = await Task.detached(priority: .userInitiated) { () -> Int in
+            // (updated, skippedBecauseFoodChanged); updated == -1 means the fetch failed.
+            let (updatedCount, skippedCount) = await Task.detached(priority: .userInitiated) { () -> (Int, Int) in
                 let ctx = ModelContext(backfillContainer)
 
-                let descriptor = FetchDescriptor<FoodLog>()
-                guard let logs = try? ctx.fetch(descriptor) else {
-                    return -1
+                guard let logs = try? ctx.fetch(FetchDescriptor<FoodLog>()) else {
+                    return (-1, 0)
                 }
 
-                var count = 0
-
+                var updated = 0, skipped = 0
                 for log in logs {
                     guard let food = log.foodItem else { continue }
-
-                    let n = NutritionCalculator.calculate(
-                        food: food,
-                        serving: log.servingSize ?? food.defaultServing,
-                        quantity: log.quantity
-                    )
-
-                    var changed = false
-                    if log.fiberAtLogTime == nil,          let v = n.fiber          { log.fiberAtLogTime = v;          changed = true }
-                    if log.sugarAtLogTime == nil,          let v = n.sugar          { log.sugarAtLogTime = v;          changed = true }
-                    if log.saturatedFatAtLogTime == nil,   let v = n.saturatedFat   { log.saturatedFatAtLogTime = v;   changed = true }
-                    if log.transFatAtLogTime == nil,       let v = n.transFat       { log.transFatAtLogTime = v;       changed = true }
-                    if log.monounsaturatedFatAtLogTime == nil, let v = n.monounsaturatedFat { log.monounsaturatedFatAtLogTime = v; changed = true }
-                    if log.polyunsaturatedFatAtLogTime == nil, let v = n.polyunsaturatedFat { log.polyunsaturatedFatAtLogTime = v; changed = true }
-                    if log.sodiumAtLogTime == nil,         let v = n.sodium         { log.sodiumAtLogTime = v;         changed = true }
-                    if log.cholesterolAtLogTime == nil,    let v = n.cholesterol    { log.cholesterolAtLogTime = v;    changed = true }
-                    if log.potassiumAtLogTime == nil,      let v = n.potassium      { log.potassiumAtLogTime = v;      changed = true }
-                    if log.calciumAtLogTime == nil,        let v = n.calcium        { log.calciumAtLogTime = v;        changed = true }
-                    if log.ironAtLogTime == nil,           let v = n.iron           { log.ironAtLogTime = v;           changed = true }
-                    if log.magnesiumAtLogTime == nil,      let v = n.magnesium      { log.magnesiumAtLogTime = v;      changed = true }
-                    if log.zincAtLogTime == nil,           let v = n.zinc           { log.zincAtLogTime = v;           changed = true }
-                    if log.vitaminAAtLogTime == nil,       let v = n.vitaminA       { log.vitaminAAtLogTime = v;       changed = true }
-                    if log.vitaminCAtLogTime == nil,       let v = n.vitaminC       { log.vitaminCAtLogTime = v;       changed = true }
-                    if log.vitaminDAtLogTime == nil,       let v = n.vitaminD       { log.vitaminDAtLogTime = v;       changed = true }
-                    if log.vitaminEAtLogTime == nil,       let v = n.vitaminE       { log.vitaminEAtLogTime = v;       changed = true }
-                    if log.vitaminKAtLogTime == nil,       let v = n.vitaminK       { log.vitaminKAtLogTime = v;       changed = true }
-                    if log.vitaminB6AtLogTime == nil,      let v = n.vitaminB6      { log.vitaminB6AtLogTime = v;      changed = true }
-                    if log.vitaminB12AtLogTime == nil,     let v = n.vitaminB12     { log.vitaminB12AtLogTime = v;     changed = true }
-                    if log.folateAtLogTime == nil,         let v = n.folate         { log.folateAtLogTime = v;         changed = true }
-                    if log.cholineAtLogTime == nil,        let v = n.choline        { log.cholineAtLogTime = v;        changed = true }
-                    if log.caffeineAtLogTime == nil,       let v = n.caffeine       { log.caffeineAtLogTime = v;       changed = true }
-
-                    if changed { count += 1 }
+                    // Only fills from the food when it still matches the log's frozen
+                    // calories/macros — an edited food would rewrite history.
+                    switch log.backfillMissingNutrients(from: food) {
+                    case .filled: updated += 1
+                    case .foodChanged: skipped += 1
+                    case .nothingMissing: break
+                    }
                 }
 
-                try? ctx.save()
-                return count
+                ctx.saveOrLog()
+                return (updated, skipped)
             }.value
 
             isBackfilling = false
+            let skippedNote = skippedCount > 0
+                ? " Skipped \(skippedCount) log\(skippedCount == 1 ? "" : "s") whose food was edited after logging — their history is left as recorded."
+                : ""
             if updatedCount == -1 {
                 backfillResultMessage = "Failed to fetch food logs."
             } else if updatedCount > 0 {
-                backfillResultMessage = "Updated micronutrients in \(updatedCount) food logs."
+                backfillResultMessage = "Updated micronutrients in \(updatedCount) food logs." + skippedNote
             } else {
-                backfillResultMessage = "No logs needed updating — all micronutrient fields are already populated."
+                backfillResultMessage = "No logs needed updating." + skippedNote
             }
             showingBackfillResult = true
         }
@@ -351,15 +327,9 @@ struct SettingsView: View {
                     predicate: #Predicate<FoodHistoryEntry> { $0.food?.id == duplicateID }
                 ))) ?? []
                 for entry in history {
-                    let mealType = entry.mealType
-                    let keeperID = keeper.id
-                    var existingDescriptor = FetchDescriptor<FoodHistoryEntry>(
-                        predicate: #Predicate<FoodHistoryEntry> {
-                            $0.mealType == mealType && $0.food?.id == keeperID
-                        }
-                    )
-                    existingDescriptor.fetchLimit = 1
-                    if let existing = (try? modelContext.fetch(existingDescriptor))?.first {
+                    if let existing = (try? FoodHistoryEntry.entries(
+                        forFoodID: keeper.id, mealType: entry.mealType, in: modelContext
+                    ))?.first {
                         existing.logCount += entry.logCount
                         existing.lastLoggedDate = max(existing.lastLoggedDate, entry.lastLoggedDate)
                         modelContext.delete(entry)

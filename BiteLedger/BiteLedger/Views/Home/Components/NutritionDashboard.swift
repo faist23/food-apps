@@ -88,25 +88,12 @@ struct NutritionDashboard: View {
     }
     
     // Macro percentages (for macro balance tile)
-    private var fatCalories: Double { totalFat * 9 }
-    private var carbCalories: Double { totalCarbs * 4 }
-    private var proteinCalories: Double { totalProtein * 4 }
-    
-    private var totalMacroCalories: Double {
-        fatCalories + carbCalories + proteinCalories
+    private var macroSplit: NutritionCalculator.MacroSplit {
+        NutritionCalculator.macroSplit(protein: totalProtein, carbs: totalCarbs, fat: totalFat)
     }
-    
-    private var fatPercent: Double {
-        totalMacroCalories == 0 ? 0 : fatCalories / totalMacroCalories
-    }
-    
-    private var carbsPercent: Double {
-        totalMacroCalories == 0 ? 0 : carbCalories / totalMacroCalories
-    }
-    
-    private var proteinPercent: Double {
-        totalMacroCalories == 0 ? 0 : proteinCalories / totalMacroCalories
-    }
+    private var fatPercent: Double { macroSplit.fat }
+    private var carbsPercent: Double { macroSplit.carbs }
+    private var proteinPercent: Double { macroSplit.protein }
     
     private var pinnedNutrient: Nutrient? {
         guard let rawValue = preferences?.pinnedNutrient else { return nil }

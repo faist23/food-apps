@@ -36,25 +36,12 @@ struct DetailedNutritionView: View {
     
     // MARK: - Macro Calories
     
-    private var fatCalories: Double { totalFat * 9 }
-    private var carbCalories: Double { totalCarbs * 4 }
-    private var proteinCalories: Double { totalProtein * 4 }
-    
-    private var totalMacroCalories: Double {
-        fatCalories + carbCalories + proteinCalories
+    private var macroSplit: NutritionCalculator.MacroSplit {
+        NutritionCalculator.macroSplit(protein: totalProtein, carbs: totalCarbs, fat: totalFat)
     }
-    
-    private var fatPercent: Double {
-        totalMacroCalories == 0 ? 0 : fatCalories / totalMacroCalories
-    }
-    
-    private var carbPercent: Double {
-        totalMacroCalories == 0 ? 0 : carbCalories / totalMacroCalories
-    }
-    
-    private var proteinPercent: Double {
-        totalMacroCalories == 0 ? 0 : proteinCalories / totalMacroCalories
-    }
+    private var fatPercent: Double { macroSplit.fat }
+    private var carbPercent: Double { macroSplit.carbs }
+    private var proteinPercent: Double { macroSplit.protein }
     
     // MARK: - Micronutrient Helper
     

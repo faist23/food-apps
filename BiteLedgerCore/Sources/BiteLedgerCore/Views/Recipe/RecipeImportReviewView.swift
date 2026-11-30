@@ -561,7 +561,7 @@ public struct RecipeImportReviewView: View {
             modelContext.insert(serving)
         }
 
-        try? modelContext.save()
+        modelContext.saveOrLog()
         return food
     }
 
@@ -662,7 +662,7 @@ public struct RecipeImportReviewView: View {
         }
 
         modelContext.insert(recipe)
-        try? modelContext.save()
+        modelContext.saveOrLog()
         isSaving = false
         onSave()
     }
@@ -1054,7 +1054,7 @@ private struct IngredientFoodPickerView: View {
             modelContext.insert(serving)
         }
 
-        try? modelContext.save()
+        modelContext.saveOrLog()
         return food
     }
 }

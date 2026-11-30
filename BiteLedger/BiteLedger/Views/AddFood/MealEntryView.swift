@@ -139,7 +139,7 @@ struct MealEntryView: View {
         for item in addedItems {
             // Insert FoodItem first to ensure portions are persisted
             modelContext.insert(item.foodItem)
-            try? modelContext.save()
+            modelContext.saveOrLog()
 
             // Create FoodLog using factory method
             let foodLog = FoodLog.create(

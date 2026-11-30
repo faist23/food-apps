@@ -330,3 +330,66 @@ extension FoodLog {
         return copy
     }
 }
+
+extension FoodLog {
+    public enum NutrientBackfillOutcome: Equatable {
+        /// At least one missing field was filled.
+        case filled
+        /// Nothing to fill (all fields present, or the food has no value for them).
+        case nothingMissing
+        /// The food's nutrition no longer matches this log's frozen snapshot — it was edited
+        /// after the log was created, so its values would rewrite history. Left untouched.
+        case foodChanged
+    }
+
+    /// Fills this log's missing `*AtLogTime` micronutrient fields from `food`, but only when
+    /// the food still reproduces the log's frozen calories and macros. That match is the
+    /// evidence the food hasn't been edited since logging; without it, filling from the
+    /// current food would write today's values into history.
+    ///
+    /// Uses the stored `gramAmount` (falling back to serving × quantity for old logs) so a
+    /// later change to the food's serving sizes doesn't break the comparison.
+    public func backfillMissingNutrients(from food: FoodItem) -> NutrientBackfillOutcome {
+        let n = gramAmount > 0
+            ? NutritionCalculator.calculate(food: food, gramAmount: gramAmount)
+            : NutritionCalculator.calculate(food: food, serving: servingSize ?? food.defaultServing, quantity: quantity)
+
+        func close(_ a: Double, _ b: Double, abs absTol: Double, rel: Double) -> Bool {
+            Swift.abs(a - b) <= max(absTol, rel * max(Swift.abs(a), Swift.abs(b)))
+        }
+        guard close(n.calories, caloriesAtLogTime, abs: 1.0, rel: 0.01),
+              close(n.protein, proteinAtLogTime, abs: 0.5, rel: 0.02),
+              close(n.carbs, carbsAtLogTime, abs: 0.5, rel: 0.02),
+              close(n.fat, fatAtLogTime, abs: 0.5, rel: 0.02)
+        else { return .foodChanged }
+
+        var changed = false
+        func fill(_ field: ReferenceWritableKeyPath<FoodLog, Double?>, _ value: Double?) {
+            if self[keyPath: field] == nil, let value { self[keyPath: field] = value; changed = true }
+        }
+        fill(\.fiberAtLogTime, n.fiber)
+        fill(\.sugarAtLogTime, n.sugar)
+        fill(\.saturatedFatAtLogTime, n.saturatedFat)
+        fill(\.transFatAtLogTime, n.transFat)
+        fill(\.monounsaturatedFatAtLogTime, n.monounsaturatedFat)
+        fill(\.polyunsaturatedFatAtLogTime, n.polyunsaturatedFat)
+        fill(\.sodiumAtLogTime, n.sodium)
+        fill(\.cholesterolAtLogTime, n.cholesterol)
+        fill(\.potassiumAtLogTime, n.potassium)
+        fill(\.calciumAtLogTime, n.calcium)
+        fill(\.ironAtLogTime, n.iron)
+        fill(\.magnesiumAtLogTime, n.magnesium)
+        fill(\.zincAtLogTime, n.zinc)
+        fill(\.vitaminAAtLogTime, n.vitaminA)
+        fill(\.vitaminCAtLogTime, n.vitaminC)
+        fill(\.vitaminDAtLogTime, n.vitaminD)
+        fill(\.vitaminEAtLogTime, n.vitaminE)
+        fill(\.vitaminKAtLogTime, n.vitaminK)
+        fill(\.vitaminB6AtLogTime, n.vitaminB6)
+        fill(\.vitaminB12AtLogTime, n.vitaminB12)
+        fill(\.folateAtLogTime, n.folate)
+        fill(\.cholineAtLogTime, n.choline)
+        fill(\.caffeineAtLogTime, n.caffeine)
+        return changed ? .filled : .nothingMissing
+    }
+}

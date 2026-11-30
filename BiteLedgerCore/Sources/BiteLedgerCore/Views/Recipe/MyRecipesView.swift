@@ -342,7 +342,7 @@ public struct MyRecipesView: View {
             copy.foodItem = foodCopy
         }
 
-        try? modelContext.save()
+        modelContext.saveOrLog()
         loadRecipes()
         recipeToEdit = copy
     }

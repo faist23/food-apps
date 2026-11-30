@@ -59,7 +59,7 @@ public enum IngredientSeeder {
                 log.servingSize = nil
             }
             old.forEach { context.delete($0) }
-            try? context.save()
+            context.saveOrLog()
         }
 
         // Fast path: read from bundled JSON resource inside BiteLedgerCore package
@@ -142,7 +142,7 @@ private func patchMissingStaples(context: ModelContext, existingFoods: [FoodItem
         }
         didInsert = true
     }
-    if didInsert { try? context.save() }
+    if didInsert { context.saveOrLog() }
 }
 
 // MARK: - Codable Bundle Types
@@ -222,10 +222,10 @@ private func seedFromBundle(
             s.foodItem = food
             context.insert(s)
         }
-        if (i + 1) % 20 == 0 { try? context.save() }
+        if (i + 1) % 20 == 0 { context.saveOrLog() }
         onProgress?(i + 1, total)
     }
-    try? context.save()
+    context.saveOrLog()
 }
 
 // MARK: - Seed from USDA API (slow path / developer)
@@ -243,13 +243,13 @@ private func seedFromUSDA(
         if let item = await fetchAndSeed(entry: entry, context: context) {
             collected.append(item)
         }
-        if (i + 1) % 10 == 0 { try? context.save() }
+        if (i + 1) % 10 == 0 { context.saveOrLog() }
         onProgress?(i + 1, total)
         if (i + 1) % 10 == 0 && i + 1 < entries.count {
             try? await Task.sleep(nanoseconds: 200_000_000) // 200ms rate-limit pause
         }
     }
-    try? context.save()
+    context.saveOrLog()
 }
 
 @MainActor

@@ -1285,7 +1285,7 @@ public struct RecipeEditorView: View {
             }
         }
 
-        try? modelContext.save()
+        modelContext.saveOrLog()
         dismiss()
     }
 }
