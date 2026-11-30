@@ -2176,3 +2176,67 @@ final class NutritionEnrichmentExtractTests: XCTestCase {
         XCTAssertNil(NutritionCalculator.calorieMatchedScale(servingCalories: 300, sourceCalories: 0))
     }
 }
+
+// MARK: - FoodLog.backfillMissingNutrients Tests (#6: don't rewrite history from edited foods)
+
+@MainActor
+final class FoodLogNutrientBackfillTests: XCTestCase {
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema(BiteLedgerSchemaV4.models)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        do {
+            return try ModelContainer(for: schema, configurations: [config])
+        } catch {
+            throw XCTSkip("SwiftData ModelContainer unavailable in this test environment. Error: \(error)")
+        }
+    }
+
+    /// Logs 1 cup (80 g) of oats, then clears its micronutrients (as an old/LoseIt log would be).
+    private func makeLoggedOats(in ctx: ModelContext) -> (FoodItem, FoodLog) {
+        let food = FoodItem(name: "Oats", source: "Manual", nutritionMode: .per100g,
+                            calories: 380, protein: 13, carbs: 68, fat: 7)
+        ctx.insert(food)
+        let s = ServingSize(label: "1 cup", gramWeight: 80, isDefault: true); ctx.insert(s); s.foodItem = food
+        let log = FoodLog.create(mealType: .breakfast, quantity: 1, food: food, serving: s)
+        ctx.insert(log)
+        log.ironAtLogTime = nil
+        return (food, log)
+    }
+
+    func testUnchangedFood_fillsMissingFields() throws {
+        let container = try makeContainer()
+        let (food, log) = makeLoggedOats(in: container.mainContext)
+        food.iron = 4.0   // per 100 g — e.g. added later by enrichment; macros untouched
+
+        XCTAssertEqual(log.backfillMissingNutrients(from: food), .filled)
+        XCTAssertEqual(log.ironAtLogTime ?? -1, 3.2, accuracy: 0.0001, "4 mg/100 g × 80 g")
+    }
+
+    func testEditedFood_isSkipped_historyUntouched() throws {
+        let container = try makeContainer()
+        let (food, log) = makeLoggedOats(in: container.mainContext)
+        food.iron = 4.0
+        food.calories = 420   // recipe changed after logging
+
+        XCTAssertEqual(log.backfillMissingNutrients(from: food), .foodChanged)
+        XCTAssertNil(log.ironAtLogTime)
+        XCTAssertEqual(log.caloriesAtLogTime, 304, accuracy: 0.001)
+    }
+
+    func testServingWeightChangedLater_stillMatchesViaStoredGramAmount() throws {
+        let container = try makeContainer()
+        let (food, log) = makeLoggedOats(in: container.mainContext)
+        food.iron = 4.0
+        food.defaultServing?.gramWeight = 90   // serving re-weighed; per-100 g unchanged
+
+        XCTAssertEqual(log.backfillMissingNutrients(from: food), .filled)
+        XCTAssertEqual(log.ironAtLogTime ?? -1, 3.2, accuracy: 0.0001)
+    }
+
+    func testNothingMissing() throws {
+        let container = try makeContainer()
+        let (food, log) = makeLoggedOats(in: container.mainContext)
+        XCTAssertEqual(log.backfillMissingNutrients(from: food), .nothingMissing)
+    }
+}

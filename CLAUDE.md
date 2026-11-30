@@ -107,6 +107,18 @@ fingerprint identically).
 - Both apps must ship the migration in the same release
 - Export via CSV before any schema change during development (developer safety net)
 
+### SwiftData `#Predicate` on iOS 26 (Do Not Regress)
+
+iOS 26 (the deployment minimum) rejects captured enum values in `#Predicate`
+("Captured/constant values of type 'MealType' are not supported"); iOS 27 accepts them,
+which hides the bug. `$0.mealType.rawValue` is not a workaround — it crashes schema
+validation. Fetch by an ID/date predicate and filter enums in memory
+(see `FoodHistoryEntry.entries(forFoodID:mealType:in:)`). Never wrap such fetches in a
+silent `try?` that turns a thrown error into a no-op.
+
+**Run unit tests on an iOS 26.0 simulator as well as the newest one** — `name=iPhone 17`
+resolves to the newest runtime and will not catch iOS 26-only failures.
+
 ---
 
 ## Architecture Rules (Enforced — Do Not Deviate)
