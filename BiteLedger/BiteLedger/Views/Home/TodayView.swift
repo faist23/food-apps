@@ -262,13 +262,11 @@ struct TodayView: View {
         // streakCachedDate here made loadStreak() (in commitLogs) walk the whole
         // streak — one COUNT query per day, synchronously on the main actor — right
         // as the add sheet dismissed, which delayed taps on FoodSearchView's
-        // checkmark. The first log of today extends a cache computed today by one;
-        // any later log leaves the streak unchanged. `logs` holds today's entries
+        // checkmark. The first log of today extends a cache anchored on yesterday
+        // by one; any later log leaves the streak unchanged. `logs` holds today's entries
         // here (selectedDate is today), so empty == today wasn't counted yet.
-        if Calendar.current.isDateInToday(selectedDate), let prefs = preferences, logs.isEmpty,
-           let cachedDate = prefs.streakCachedDate,
-           Calendar.current.isDateInToday(cachedDate) {
-            prefs.cachedStreak += 1
+        if Calendar.current.isDateInToday(selectedDate), let prefs = preferences, logs.isEmpty {
+            StreakCalculator.recordFirstLogToday(prefs: prefs)
         }
 
         // Optimistic: insert at correct sorted position without a fetch round-trip.
@@ -371,61 +369,12 @@ struct TodayView: View {
     }
     
     private func loadStreak() {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-
-        // Instant return: cache is already current for today
-        if let prefs = preferences,
-           let cachedDate = prefs.streakCachedDate,
-           calendar.startOfDay(for: cachedDate) == today {
-            currentStreak = prefs.cachedStreak
-            return
-        }
-
-        // Walk backward from today one COUNT query per day.
-        // Each query is O(1) with a timestamp index — no full table scan.
-        // When we reach the cached date we trust the stored value for that day
-        // and everything before it, so we stop early. For a typical "opened the
-        // app this morning" session this costs exactly 1–2 queries.
+        // StreakCalculator verifies the cache with ~3 indexed COUNT queries and only
+        // walks backward day-by-day when the cache is missing or inconsistent.
+        // Deferred a main-actor hop so it stays off the add-sheet dismiss path.
         Task {
-            let cachedDay = preferences?.streakCachedDate.map { calendar.startOfDay(for: $0) }
-            let cachedValue = preferences?.cachedStreak ?? 0
-
-            var streak = 0
-            var checkDate = today
-
-            while true {
-                // Short-circuit: we've walked back to the cached anchor day.
-                // Since that day was already verified when we wrote the cache,
-                // just add the stored count for it and everything before.
-                if let anchor = cachedDay, checkDate == anchor, cachedValue > 0 {
-                    streak += cachedValue
-                    break
-                }
-
-                let nextDay = calendar.date(byAdding: .day, value: 1, to: checkDate)!
-                let count = (try? modelContext.fetchCount(
-                    FetchDescriptor<FoodLog>(predicate: #Predicate {
-                        $0.timestamp >= checkDate && $0.timestamp < nextDay
-                    })
-                )) ?? 0
-
-                if count > 0 {
-                    streak += 1
-                    checkDate = calendar.date(byAdding: .day, value: -1, to: checkDate)!
-                } else if checkDate == today {
-                    // Today is in progress — no logs yet doesn't break the streak
-                    checkDate = calendar.date(byAdding: .day, value: -1, to: checkDate)!
-                } else {
-                    break
-                }
-            }
-
-            currentStreak = streak
-
-            if let prefs = preferences {
-                prefs.cachedStreak = streak
-                prefs.streakCachedDate = Date()
+            currentStreak = StreakCalculator.currentStreak(prefs: preferences, context: modelContext)
+            if modelContext.hasChanges {
                 try? modelContext.save()
             }
         }
@@ -680,11 +629,11 @@ struct TodayView: View {
                         modelContext.delete(log)
                         try? modelContext.save()
                         loadLogsForSelectedDate()
-                        // Deleting today's last log un-counts today: drop the cache so
-                        // the next stageLog doesn't increment on top of a stale value.
+                        // Deleting today's last log un-counts today: roll the cache back
+                        // to yesterday so the next first log extends it correctly.
                         if Calendar.current.isDateInToday(selectedDate), logs.isEmpty,
                            let prefs = preferences {
-                            prefs.streakCachedDate = nil
+                            StreakCalculator.recordTodayCleared(prefs: prefs)
                             loadStreak()
                         }
                     },

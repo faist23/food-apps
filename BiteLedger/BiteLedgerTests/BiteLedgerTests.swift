@@ -1654,3 +1654,198 @@ final class MyFoodsQueryTests: XCTestCase {
         XCTAssertEqual(results.map(\.name), ["Newer Food", "Older Food"])
     }
 }
+
+// MARK: - FoodItem.safeDelete Tests (no dangling refs from no-inverse relationships)
+
+@MainActor
+final class FoodItemSafeDeleteTests: XCTestCase {
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema(BiteLedgerSchemaV4.models)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        do {
+            return try ModelContainer(for: schema, configurations: [config])
+        } catch {
+            throw XCTSkip("SwiftData ModelContainer unavailable in this test environment. Error: \(error)")
+        }
+    }
+
+    func testSafeDelete_foodUsedByRecipe_clearsIngredientRefsAndKeepsLogs() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+
+        let food = FoodItem(name: "Peanut Butter", source: "Manual", nutritionMode: .per100g,
+                            calories: 588, protein: 25, carbs: 20, fat: 50)
+        context.insert(food)
+        let serving = ServingSize(label: "1 tbsp", gramWeight: 16, isDefault: true, unit: "tbsp")
+        context.insert(serving)
+        serving.foodItem = food
+
+        let recipe = Recipe(name: "PB Toast")
+        context.insert(recipe)
+        let ingredient = RecipeIngredient(quantity: 2)
+        context.insert(ingredient)
+        ingredient.foodItem = food
+        ingredient.servingSize = serving
+        recipe.ingredients.append(ingredient)
+
+        let log = FoodLog.create(mealType: .breakfast, quantity: 1, food: food, serving: serving,
+                                 context: context)
+        context.insert(log)
+        try context.save()
+        let loggedCalories = log.caloriesAtLogTime
+
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<FoodHistoryEntry>()), 1)
+
+        try FoodItem.safeDelete(food, in: context)
+        try context.save()
+
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<FoodItem>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<ServingSize>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<FoodHistoryEntry>()), 0)
+
+        let ingredients = try context.fetch(FetchDescriptor<RecipeIngredient>())
+        XCTAssertEqual(ingredients.count, 1)
+        XCTAssertNil(ingredients[0].foodItem)
+        XCTAssertNil(ingredients[0].servingSize)
+
+        let logs = try context.fetch(FetchDescriptor<FoodLog>())
+        XCTAssertEqual(logs.count, 1, "Logs must survive food deletion")
+        XCTAssertNil(logs[0].foodItem)
+        XCTAssertEqual(logs[0].caloriesAtLogTime, loggedCalories, accuracy: 0.001)
+    }
+}
+
+// MARK: - StreakCalculator Tests
+
+@MainActor
+final class StreakCalculatorTests: XCTestCase {
+
+    private let calendar = Calendar.current
+    // Fixed "now": noon, so day arithmetic never crosses a DST boundary edge.
+    private lazy var now: Date = {
+        var c = calendar.dateComponents([.year, .month, .day], from: Date())
+        c.hour = 12
+        return calendar.date(from: c)!
+    }()
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema(BiteLedgerSchemaV4.models)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        do {
+            return try ModelContainer(for: schema, configurations: [config])
+        } catch {
+            throw XCTSkip("SwiftData ModelContainer unavailable in this test environment. Error: \(error)")
+        }
+    }
+
+    private func day(_ offset: Int) -> Date {
+        calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now))!
+    }
+
+    private func addLog(daysAgo: Int, in context: ModelContext) {
+        let ts = calendar.date(byAdding: .hour, value: 12, to: day(-daysAgo))!
+        context.insert(FoodLog(timestamp: ts, mealType: .lunch, quantity: 1, caloriesAtLogTime: 100,
+                               proteinAtLogTime: 0, carbsAtLogTime: 0, fatAtLogTime: 0))
+    }
+
+    func testNoLogsToday_doesNotBreakStreak() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        addLog(daysAgo: 1, in: context)
+        addLog(daysAgo: 2, in: context)
+        let prefs = UserPreferences(); context.insert(prefs)
+
+        XCTAssertEqual(StreakCalculator.currentStreak(prefs: prefs, context: context, now: now), 2)
+        XCTAssertEqual(prefs.cachedStreak, 2)
+        XCTAssertEqual(prefs.streakCachedDate, day(-1), "Anchor is the last logged day")
+    }
+
+    /// Bug #2: HistoryView used to write cachedStreak = 0 dated today before today's first
+    /// log, and TodayView trusted it — the streak collapsed to 1 on the next log.
+    func testPoisonedZeroCacheForToday_isIgnored() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        addLog(daysAgo: 1, in: context)
+        addLog(daysAgo: 2, in: context)
+        addLog(daysAgo: 3, in: context)
+        let prefs = UserPreferences(); context.insert(prefs)
+        prefs.cachedStreak = 0
+        prefs.streakCachedDate = now
+
+        XCTAssertEqual(StreakCalculator.currentStreak(prefs: prefs, context: context, now: now), 3)
+
+        // First log of today extends the cache, and a recompute agrees.
+        StreakCalculator.recordFirstLogToday(prefs: prefs, now: now)
+        addLog(daysAgo: 0, in: context)
+        XCTAssertEqual(prefs.cachedStreak, 4)
+        XCTAssertEqual(StreakCalculator.currentStreak(prefs: prefs, context: context, now: now), 4)
+    }
+
+    /// Legacy poison: old code incremented a 0 cache to 1 on today's first log.
+    func testUndercountedCache_isDetectedAndRecomputed() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        for d in 0...4 { addLog(daysAgo: d, in: context) }
+        let prefs = UserPreferences(); context.insert(prefs)
+        prefs.cachedStreak = 1
+        prefs.streakCachedDate = now
+
+        XCTAssertEqual(StreakCalculator.currentStreak(prefs: prefs, context: context, now: now), 5)
+    }
+
+    /// Bug #3: a cache written on a day that never got a log must not bridge that gap.
+    func testCacheAnchoredOnMissedDay_doesNotBridgeGap() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        // Logged 4, 3, 2 days ago; nothing yesterday; logged today.
+        addLog(daysAgo: 4, in: context)
+        addLog(daysAgo: 3, in: context)
+        addLog(daysAgo: 2, in: context)
+        addLog(daysAgo: 0, in: context)
+        let prefs = UserPreferences(); context.insert(prefs)
+        // Old-style cache written yesterday morning before any log: streak-through-2-days-ago = 3.
+        prefs.cachedStreak = 3
+        prefs.streakCachedDate = calendar.date(byAdding: .hour, value: 8, to: day(-1))!
+
+        XCTAssertEqual(StreakCalculator.currentStreak(prefs: prefs, context: context, now: now), 1)
+    }
+
+    func testValidCache_isUsedAndExtended() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        for d in 0...3 { addLog(daysAgo: d, in: context) }
+        let prefs = UserPreferences(); context.insert(prefs)
+        prefs.cachedStreak = 3            // days 3, 2, 1
+        prefs.streakCachedDate = day(-1)
+
+        XCTAssertEqual(StreakCalculator.currentStreak(prefs: prefs, context: context, now: now), 4)
+        XCTAssertEqual(prefs.streakCachedDate, day(0))
+        XCTAssertEqual(prefs.cachedStreak, 4)
+    }
+
+    func testRecordTodayCleared_rollsBackToYesterday() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        for d in 1...2 { addLog(daysAgo: d, in: context) }
+        let prefs = UserPreferences(); context.insert(prefs)
+        prefs.cachedStreak = 3
+        prefs.streakCachedDate = day(0)   // today's only log was just deleted
+
+        StreakCalculator.recordTodayCleared(prefs: prefs, now: now)
+        XCTAssertEqual(prefs.cachedStreak, 2)
+        XCTAssertEqual(prefs.streakCachedDate, day(-1))
+        XCTAssertEqual(StreakCalculator.currentStreak(prefs: prefs, context: context, now: now), 2)
+    }
+
+    func testNoLogsAtAll_isZeroAndClearsCache() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let prefs = UserPreferences(); context.insert(prefs)
+        prefs.cachedStreak = 7
+        prefs.streakCachedDate = day(-1)
+
+        XCTAssertEqual(StreakCalculator.currentStreak(prefs: prefs, context: context, now: now), 0)
+        XCTAssertNil(prefs.streakCachedDate)
+    }
+}

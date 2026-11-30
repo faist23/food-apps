@@ -175,8 +175,12 @@ struct MyFoodsManagementView: View {
     
 
     private func deleteFood(_ food: FoodItem) {
-        modelContext.delete(food)
-        try? modelContext.save()
+        do {
+            try FoodItem.safeDelete(food, in: modelContext)
+            try modelContext.save()
+        } catch {
+            print("Failed to delete food: \(error)")
+        }
         foodToDelete = nil
         loadFoods()
     }

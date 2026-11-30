@@ -237,44 +237,12 @@ struct HistoryView: View {
     private func loadRecentLogs() {
         Task {
             let calendar = Calendar.current
-            let today = calendar.startOfDay(for: Date())
             let prefs = preferences.first
 
-            // --- Streak (per-day COUNT queries, anchored on cached value) ---
-            let streak: Int
-            let cachedDay = prefs?.streakCachedDate.map { calendar.startOfDay(for: $0) }
-            let cachedValue = prefs?.cachedStreak ?? 0
-
-            if let anchor = cachedDay, anchor == today, cachedValue >= 0 {
-                // Cache is current — free
-                streak = cachedValue
-            } else {
-                var s = 0
-                var checkDate = today
-                while true {
-                    if let anchor = cachedDay, checkDate == anchor, cachedValue > 0 {
-                        s += cachedValue
-                        break
-                    }
-                    let nextDay = calendar.date(byAdding: .day, value: 1, to: checkDate)!
-                    let count = (try? modelContext.fetchCount(
-                        FetchDescriptor<FoodLog>(predicate: #Predicate {
-                            $0.timestamp >= checkDate && $0.timestamp < nextDay
-                        })
-                    )) ?? 0
-                    if count > 0 {
-                        s += 1
-                        checkDate = calendar.date(byAdding: .day, value: -1, to: checkDate)!
-                    } else {
-                        break
-                    }
-                }
-                streak = s
-                if let prefs {
-                    prefs.cachedStreak = streak
-                    prefs.streakCachedDate = Date()
-                    try? modelContext.save()
-                }
+            // --- Streak (shared with TodayView; verifies the cache before trusting it) ---
+            let streak = StreakCalculator.currentStreak(prefs: prefs, context: modelContext)
+            if modelContext.hasChanges {
+                try? modelContext.save()
             }
 
             // --- Oldest log date (1-row fetch) ---
@@ -320,11 +288,8 @@ struct HistoryView: View {
 
                 let totalDays = uniqueDaysInWindow + extraDays
                 // Streak can never logically exceed total unique days logged
+                // (display-only clamp; the cache is owned by StreakCalculator)
                 let validatedStreak = min(streak, totalDays)
-                if validatedStreak != streak, let prefs {
-                    prefs.cachedStreak = validatedStreak
-                    try? modelContext.save()
-                }
 
                 calculatedStreak = validatedStreak
                 allLogs = recentLogs

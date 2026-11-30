@@ -320,13 +320,61 @@ struct SettingsView: View {
             // Keep the most recently added item
             let keeper = duplicates.sorted { $0.dateAdded > $1.dateAdded }.first!
 
-            // Update all logs pointing to duplicates to point to the keeper
+            // Keeper serving matching a duplicate's serving by label (case-insensitive).
+            // No match → nil; never guess a different-sized serving.
+            func keeperServing(matching serving: ServingSize?) -> ServingSize? {
+                guard let label = serving?.label.lowercased() else { return nil }
+                return keeper.servingSizes.first { $0.label.lowercased() == label }
+            }
+
             for duplicate in duplicates where duplicate.id != keeper.id {
-                for log in logsByFoodID[duplicate.id, default: []] {
+                let duplicateID = duplicate.id
+
+                // Logs: repoint food and serving. Frozen *AtLogTime nutrition and
+                // loggedAmount/loggedUnit are left as-is.
+                for log in logsByFoodID[duplicateID, default: []] {
+                    log.servingSize = keeperServing(matching: log.servingSize)
                     log.foodItem = keeper
                 }
-                modelContext.delete(duplicate)
-                removedCount += 1
+
+                // Recipe ingredients: repoint so recipes keep their ingredient link.
+                let ingredients = (try? modelContext.fetch(FetchDescriptor<RecipeIngredient>(
+                    predicate: #Predicate<RecipeIngredient> { $0.foodItem?.id == duplicateID }
+                ))) ?? []
+                for ingredient in ingredients {
+                    ingredient.servingSize = keeperServing(matching: ingredient.servingSize)
+                    ingredient.foodItem = keeper
+                }
+
+                // History: fold the duplicate's counts/dates into the keeper's entries.
+                let history = (try? modelContext.fetch(FetchDescriptor<FoodHistoryEntry>(
+                    predicate: #Predicate<FoodHistoryEntry> { $0.food?.id == duplicateID }
+                ))) ?? []
+                for entry in history {
+                    let mealType = entry.mealType
+                    let keeperID = keeper.id
+                    var existingDescriptor = FetchDescriptor<FoodHistoryEntry>(
+                        predicate: #Predicate<FoodHistoryEntry> {
+                            $0.mealType == mealType && $0.food?.id == keeperID
+                        }
+                    )
+                    existingDescriptor.fetchLimit = 1
+                    if let existing = (try? modelContext.fetch(existingDescriptor))?.first {
+                        existing.logCount += entry.logCount
+                        existing.lastLoggedDate = max(existing.lastLoggedDate, entry.lastLoggedDate)
+                        modelContext.delete(entry)
+                    } else {
+                        entry.food = keeper
+                    }
+                }
+
+                // Clears every remaining reference (servings, meal plans) before deleting.
+                do {
+                    try FoodItem.safeDelete(duplicate, in: modelContext)
+                    removedCount += 1
+                } catch {
+                    print("Failed to delete duplicate \(duplicate.name): \(error)")
+                }
             }
         }
         

@@ -128,6 +128,25 @@ public final class ServingSize {
             ingredient.servingSize = nil
         }
 
+        // Meal-plan slots also reference ServingSize with no declared inverse.
+        let affectedEntries = try context.fetch(
+            FetchDescriptor<MealPlanEntry>(
+                predicate: #Predicate<MealPlanEntry> { $0.servingSize?.id == servingSizeId }
+            )
+        )
+        for entry in affectedEntries {
+            entry.servingSize = nil
+        }
+
+        let affectedMealItems = try context.fetch(
+            FetchDescriptor<MealPlanMealItem>(
+                predicate: #Predicate<MealPlanMealItem> { $0.servingSize?.id == servingSizeId }
+            )
+        )
+        for item in affectedMealItems {
+            item.servingSize = nil
+        }
+
         context.delete(servingSize)
     }
 }
