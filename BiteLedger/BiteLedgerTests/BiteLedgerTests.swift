@@ -531,7 +531,7 @@ final class FoodHistoryEntryTests: XCTestCase {
     /// (known limitation in iOS 26 simulator unit-test processes — see T-FHE-SKIP).
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema(BiteLedgerSchemaV4.models)
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         do {
             return try ModelContainer(for: schema, configurations: [config])
         } catch {
@@ -747,7 +747,11 @@ final class FoodHistoryEntryTests: XCTestCase {
 
     // MARK: - T12: FoodItem deletion nullifies food reference (no back-reference = no cascade)
 
-    func testFoodItemDeletion_nullifiesFoodReference_onHistoryEntry() throws {
+    /// FoodHistoryEntry.food has no declared inverse, so a raw `context.delete(food)` does
+    /// NOT nullify it (the entry keeps pointing at the deleted object). This test previously
+    /// asserted the opposite but never ran (CloudKit-enabled test containers always skipped).
+    /// FoodItem.safeDelete removes the entries instead.
+    func testFoodItemSafeDelete_removesHistoryEntries() throws {
         let container = try makeContainer()
         let context = container.mainContext
         let food = makeFood(in: context)
@@ -757,14 +761,11 @@ final class FoodHistoryEntryTests: XCTestCase {
 
         XCTAssertEqual(try context.fetch(FetchDescriptor<FoodHistoryEntry>()).count, 1)
 
-        context.delete(food)
+        try FoodItem.safeDelete(food, in: context)
         try context.save()
 
-        // FoodHistoryEntry survives (nullify, not cascade) — food becomes nil.
-        // Display code filters these out via compactMap { $0.food }.
-        let remaining = try context.fetch(FetchDescriptor<FoodHistoryEntry>())
-        XCTAssertEqual(remaining.count, 1, "Entry survives deletion — nullify rule, not cascade")
-        XCTAssertNil(remaining[0].food, "food reference should be nil after FoodItem deletion")
+        XCTAssertEqual(try context.fetch(FetchDescriptor<FoodHistoryEntry>()).count, 0,
+                       "safeDelete removes history entries for the deleted food")
     }
 }
 
@@ -775,7 +776,7 @@ final class T12CSVExporterMealTests: XCTestCase {
 
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema(BiteLedgerSchemaV5.models)
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         do {
             return try ModelContainer(for: schema, configurations: [config])
         } catch {
@@ -950,7 +951,7 @@ final class T12CSVImporterMealTests: XCTestCase {
 
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema(BiteLedgerSchemaV5.models)
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         do {
             return try ModelContainer(for: schema, configurations: [config])
         } catch {
@@ -1251,7 +1252,7 @@ final class T12BackupServiceIntegrationTests: XCTestCase {
 
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema(BiteLedgerSchemaV5.models)
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         do {
             return try ModelContainer(for: schema, configurations: [config])
         } catch {
@@ -1382,7 +1383,7 @@ final class PendingIngredientTests: XCTestCase {
     /// quantity faithfully and that the data survives a SwiftData round-trip when
     /// written to RecipeIngredient.
     func testPendingIngredient_roundTrip_preservesAllFields() throws {
-        let config = ModelConfiguration(isStoredInMemoryOnly: true)
+        let config = ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container: ModelContainer
         do {
             container = try ModelContainer(
@@ -1478,7 +1479,7 @@ final class ServingSizeSafeDeleteTests: XCTestCase {
 
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema(BiteLedgerSchemaV4.models)
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         do {
             return try ModelContainer(for: schema, configurations: [config])
         } catch {
@@ -1557,7 +1558,7 @@ final class MyFoodsQueryTests: XCTestCase {
 
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema(BiteLedgerSchemaV4.models)
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         do {
             return try ModelContainer(for: schema, configurations: [config])
         } catch {

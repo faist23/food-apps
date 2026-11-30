@@ -65,11 +65,13 @@ fail to open on whichever app launches second.
   its ServingSizes, and RecipeIngredient / MealPlanEntry / MealPlanMealItem / FoodHistoryEntry point
   at FoodItem or ServingSize with no inverse — they'd be left dangling. Do not call
   `modelContext.delete(food)` directly.
-- `FoodHistoryEntry.food` → `FoodItem` (nullify on delete — **unidirectional, no back-reference on FoodItem**;
+- `FoodHistoryEntry.food` → `FoodItem` (**not auto-nullified** — **unidirectional, no back-reference on FoodItem**;
   FoodItem intentionally has no `historyEntries` property — adding one would cause SwiftData to follow
   the relationship edge when computing schema checksums, making SchemaV1 and SchemaV2 produce identical
-  fingerprints and crash with "Duplicate version checksums detected". Orphaned entries with `food == nil`
-  are filtered out at display time via `compactMap { $0.food }`)
+  fingerprints and crash with "Duplicate version checksums detected". Because there is no inverse,
+  a raw `context.delete(food)` does **not** nullify `entry.food` — it is left pointing at the deleted
+  object (verified by test). `FoodItem.safeDelete` deletes the entries first. Display code still
+  filters `food == nil` via `compactMap { $0.food }` as a fallback.)
 
 ### Schema Migration Policy (Critical — Read Before Any Schema Change)
 
