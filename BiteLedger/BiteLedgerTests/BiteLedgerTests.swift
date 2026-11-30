@@ -2633,3 +2633,35 @@ final class LoseItBulkImportTests: XCTestCase {
         XCTAssertEqual(log.foodItem?.id, foodID)
     }
 }
+
+// MARK: - Pinned day header date
+
+final class HeaderDateTextTests: XCTestCase {
+    private var calendar: Calendar {
+        var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "America/New_York")!; return c
+    }
+    private func date(_ y: Int, _ m: Int, _ d: Int) -> Date {
+        calendar.date(from: DateComponents(year: y, month: m, day: d, hour: 12))!
+    }
+
+    func testRelativeDays() {
+        let now = date(2026, 11, 30)
+        XCTAssertEqual(TodayView.dateDisplayText(for: now, now: now, calendar: calendar), "Today")
+        XCTAssertEqual(TodayView.dateDisplayText(for: date(2026, 11, 29), now: now, calendar: calendar), "Yesterday")
+        XCTAssertEqual(TodayView.dateDisplayText(for: date(2026, 12, 1), now: now, calendar: calendar), "Tomorrow")
+    }
+
+    /// Another year drops the weekday so the pinned header fits ("Wed, Dec 13, 2017" was cut off).
+    func testOtherYear_omitsWeekday() {
+        let text = TodayView.dateDisplayText(for: date(2017, 12, 13), now: date(2026, 11, 30), calendar: calendar)
+        XCTAssertTrue(text.contains("2017"))
+        XCTAssertTrue(text.contains("13"))
+        XCTAssertFalse(text.contains("Wed"))
+    }
+
+    func testSameYear_showsWeekdayWithoutYear() {
+        let text = TodayView.dateDisplayText(for: date(2026, 3, 4), now: date(2026, 11, 30), calendar: calendar)
+        XCTAssertTrue(text.contains("Wed"))
+        XCTAssertFalse(text.contains("2026"))
+    }
+}
