@@ -456,7 +456,7 @@ private func backfillFoodHistory(container: ModelContainer) async {
         for chunk in chunks {
             for log in chunk {
                 guard let food = log.foodItem else { continue }
-                FoodHistoryEntry.upsert(food: food, mealType: log.mealType, in: context)
+                FoodHistoryEntry.upsert(food: food, mealType: log.mealType, loggedAt: log.timestamp, in: context)
             }
             await Task.yield()
         }

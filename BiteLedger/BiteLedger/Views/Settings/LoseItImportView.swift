@@ -16,6 +16,8 @@ struct LoseItImportView: View {
     
     @State private var importType: ImportType = .logsOnly
     @State private var isImporting = false
+    /// Rows processed / total for a single-CSV import; nil until the first update.
+    @State private var importProgress: (done: Int, total: Int)?
     @State private var showingPicker = false
     @State private var importResult: CSVImporter.ImportResult?
     @State private var completeImportResult: CompleteDatabaseImporter.ImportResult?
@@ -190,13 +192,20 @@ struct LoseItImportView: View {
                                 .scaleEffect(1.5)
                                 .tint(.white)
                             
-                            Text("Importing data...")
+                            Text(progressTitle)
                                 .font(.headline)
                                 .foregroundStyle(.white)
-                            
-                            Text("This may take a few moments")
+
+                            if let progress = importProgress, progress.total > 0 {
+                                ProgressView(value: Double(progress.done), total: Double(progress.total))
+                                    .tint(.orange)
+                                    .frame(width: 220)
+                            }
+
+                            Text(progressDetail)
                                 .font(.subheadline)
                                 .foregroundStyle(.white.opacity(0.8))
+                                .monospacedDigit()
                         }
                         .padding(40)
                         .background(Color(UIColor.systemGray6))
@@ -229,12 +238,30 @@ struct LoseItImportView: View {
         }
     }
 
+    private var progressTitle: String {
+        guard let p = importProgress else { return "Importing data..." }
+        return p.done >= p.total ? "Saving..." : "Importing data..."
+    }
+
+    private var progressDetail: String {
+        guard let p = importProgress, p.total > 0 else { return "This may take a few moments" }
+        if p.done >= p.total { return "\(p.total.formatted()) entries" }
+        return "\(p.done.formatted()) of \(p.total.formatted()) entries"
+    }
+
     private func importCSVFile(_ url: URL) {
         isImporting = true
         errorMessage = nil
         importResult = nil
-        
+        importProgress = nil
+        // Keep the screen awake: a large import must not be cut short by Auto-Lock.
+        UIApplication.shared.isIdleTimerDisabled = true
+
         Task {
+            defer {
+                UIApplication.shared.isIdleTimerDisabled = false
+                importProgress = nil
+            }
             do {
                 // Get access to the file
                 let gotAccess = url.startAccessingSecurityScopedResource()
@@ -245,7 +272,11 @@ struct LoseItImportView: View {
                 }
                 
                 let csvString = try String(contentsOf: url, encoding: .utf8)
-                let result = try CSVImporter.importAuto(csvString: csvString, context: modelContext)
+                let result = try await CSVImporter.importAuto(
+                    csvString: csvString, context: modelContext
+                ) { done, total in
+                    importProgress = (done, total)
+                }
                 
                 await MainActor.run {
                     importResult = result

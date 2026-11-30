@@ -272,7 +272,7 @@ struct CompleteDatabaseImporter {
     private static func importFoodLogs(from url: URL, modelContext: ModelContext) async throws -> Int {
         // Use CSVImporter for LoseIt format
         let csvString = try String(contentsOf: url, encoding: .utf8)
-        let result = try CSVImporter.importLoseIt(csvString: csvString, context: modelContext)
+        let result = try await CSVImporter.importLoseIt(csvString: csvString, context: modelContext)
         return result.logsCreated
     }
 

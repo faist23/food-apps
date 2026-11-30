@@ -47,10 +47,10 @@ public final class FoodHistoryEntry {
     public var logCount: Int = 1
 
     // MARK: Init
-    public init(food: FoodItem, mealType: MealType) {
+    public init(food: FoodItem, mealType: MealType, lastLoggedDate: Date = Date()) {
         self.food = food
         self.mealType = mealType
-        self.lastLoggedDate = Date()
+        self.lastLoggedDate = lastLoggedDate
         self.logCount = 1
     }
 }
@@ -85,8 +85,14 @@ extension FoodHistoryEntry {
     /// an interrupted backfill), they are merged: logCounts summed, latest
     /// lastLoggedDate kept, older records deleted.
     ///
+    /// `loggedAt` is the log's own timestamp, not the time of the call. `lastLoggedDate`
+    /// only moves forward (`max`), so importing or restoring old logs never makes a food
+    /// look recently eaten.
+    ///
     /// Runs on @MainActor (same as all SwiftData mutations in this app).
-    public static func upsert(food: FoodItem, mealType: MealType, in context: ModelContext) {
+    public static func upsert(
+        food: FoodItem, mealType: MealType, loggedAt: Date = Date(), in context: ModelContext
+    ) {
         let existing: [FoodHistoryEntry]
         do {
             existing = try entries(forFoodID: food.id, mealType: mealType, in: context)
@@ -98,23 +104,66 @@ extension FoodHistoryEntry {
         switch existing.count {
         case 0:
             // First log for this (food, mealType) — create a new entry.
-            let entry = FoodHistoryEntry(food: food, mealType: mealType)
+            let entry = FoodHistoryEntry(food: food, mealType: mealType, lastLoggedDate: loggedAt)
             context.insert(entry)
 
         case 1:
             // Normal case — increment the existing entry.
             existing[0].logCount += 1
-            existing[0].lastLoggedDate = Date()
+            existing[0].lastLoggedDate = max(existing[0].lastLoggedDate, loggedAt)
 
         default:
             // Duplicate entries (should not happen in normal use).
             // Merge: sum logCounts, keep latest lastLoggedDate, delete extras.
             let primary = existing[0]
             primary.logCount = existing.reduce(0) { $0 + $1.logCount } + 1
-            primary.lastLoggedDate = Date()
+            primary.lastLoggedDate = max(existing.map(\.lastLoggedDate).max() ?? loggedAt, loggedAt)
             for duplicate in existing.dropFirst() {
                 context.delete(duplicate)
             }
+        }
+    }
+}
+
+// MARK: - Bulk index (imports / restores)
+
+/// In-memory view of the history index for bulk work (imports, restores, backfill).
+///
+/// `upsert` runs one fetch per call; with tens of thousands of unsaved inserts in the
+/// context every fetch also has to scan the pending objects, which made a 59k-row LoseIt
+/// import take close to an hour. This loads every entry once and then records logs with
+/// dictionary lookups. Same rules as `upsert`: dates come from the log, never move back.
+@MainActor
+public final class FoodHistoryIndex {
+    private struct Key: Hashable { let foodID: UUID; let meal: MealType }
+    private var entries: [Key: FoodHistoryEntry] = [:]
+    private let context: ModelContext
+
+    public init(context: ModelContext) throws {
+        self.context = context
+        for entry in try context.fetch(FetchDescriptor<FoodHistoryEntry>()) {
+            guard let foodID = entry.food?.id else { continue }
+            let key = Key(foodID: foodID, meal: entry.mealType)
+            if let primary = entries[key] {
+                // Duplicate (food, meal) rows: merge, as `upsert` does.
+                primary.logCount += entry.logCount
+                primary.lastLoggedDate = max(primary.lastLoggedDate, entry.lastLoggedDate)
+                context.delete(entry)
+            } else {
+                entries[key] = entry
+            }
+        }
+    }
+
+    public func record(food: FoodItem, mealType: MealType, loggedAt: Date) {
+        let key = Key(foodID: food.id, meal: mealType)
+        if let entry = entries[key] {
+            entry.logCount += 1
+            entry.lastLoggedDate = max(entry.lastLoggedDate, loggedAt)
+        } else {
+            let entry = FoodHistoryEntry(food: food, mealType: mealType, lastLoggedDate: loggedAt)
+            context.insert(entry)
+            entries[key] = entry
         }
     }
 }

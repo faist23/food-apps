@@ -389,6 +389,15 @@ a completely separate prefix namespace that the seeder never touches.
   `\.food` (otherwise ~800 single-row fault fetches per search).
 - **`HistoryView` charts read `dayTotals`** (built once per load / chart-set change via
   `buildDayTotals`), not a per-nutrient regroup of the window's logs inside `body`.
+- **Bulk imports / restores never fetch or link per row.** Load lookups once
+  (`LoseItFoodIndex`, `FoodHistoryIndex`), create logs unattached
+  (`FoodLog.create(..., attach: false)`), insert them, and attach in bulk with `FoodLogLinker`.
+  Per-row `FoodHistoryEntry.upsert` fetches and per-log `foodItem` linking are both
+  quadratic: a 59k-row LoseIt import took ~1 h on device; now ~16 s on the simulator.
+  `importLoseIt` is async, yields for progress, pauses autosave, and rolls back on failure.
+- **Bulk paths record history with the log's own date** (`FoodHistoryIndex.record(loggedAt:)`,
+  `upsert(loggedAt:)`; dates only move forward). Old imports/restores must never look
+  recently eaten. Rows with an unreadable date are skipped — never logged as "now".
 - **The meal sheet must not force keyboard focus** — drop `isSearchFocused = false` before
   presenting the meal sheet and do NOT set `isSearchFocused = true` in its `onDismiss`.
   A programmatic refocus restores the search field as first responder mid-dismiss, which

@@ -15,6 +15,9 @@ import SwiftData
 //   1. LoseIt export (single CSV with daily logs)
 //   2. BiteLedger full export (three CSVs: foods, servings, logs)
 
+/// Rows processed so far and total rows; called on the main actor.
+public typealias LoseItProgress = @MainActor (_ done: Int, _ total: Int) -> Void
+
 public struct CSVImporter {
 
     // MARK: - Errors
@@ -71,8 +74,9 @@ public struct CSVImporter {
     @MainActor
     public static func importAuto(
         csvString: String,
-        context: ModelContext
-    ) throws -> ImportResult {
+        context: ModelContext,
+        progress: LoseItProgress? = nil
+    ) async throws -> ImportResult {
         // parseCSV auto-detects separator (tab vs comma)
         let rows = parseCSV(csvString)
         guard !rows.isEmpty else {
@@ -83,7 +87,7 @@ public struct CSVImporter {
         
         // Check if it's LoseIt format (has "protein (g)" column)
         if headers.contains("protein (g)") {
-            return try importLoseIt(csvString: csvString, context: context)
+            return try await importLoseIt(csvString: csvString, context: context, progress: progress)
         }
         
         // Check if it's legacy BiteLedger format (has "date" and "time" as separate columns, or has "grams" column)
@@ -92,7 +96,7 @@ public struct CSVImporter {
         }
         
         // Default to LoseIt
-        return try importLoseIt(csvString: csvString, context: context)
+        return try await importLoseIt(csvString: csvString, context: context, progress: progress)
     }
     
     // MARK: - LoseIt Import
@@ -109,11 +113,37 @@ public struct CSVImporter {
     ///   it is normalized to per-1-serving on import
     /// - No gram weights (LoseIt doesn't provide them)
     /// - Rows with Deleted = 1 are skipped
+    ///
+    /// All-or-nothing: autosave is paused for the duration and a failure rolls back every
+    /// pending insert, so an interrupted import never leaves half its rows in the store.
+    /// Yields to the main run loop every `progressInterval` rows so the UI stays live;
+    /// `progress(done, total)` reports rows processed, then `(total, total)` while saving.
     @MainActor
     public static func importLoseIt(
         csvString: String,
-        context: ModelContext
-    ) throws -> ImportResult {
+        context: ModelContext,
+        progress: LoseItProgress? = nil
+    ) async throws -> ImportResult {
+        let wasAutosaving = context.autosaveEnabled
+        context.autosaveEnabled = false
+        defer { context.autosaveEnabled = wasAutosaving }
+        do {
+            return try await importLoseItRows(csvString: csvString, context: context, progress: progress)
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
+    /// Rows processed between progress updates / run-loop yields.
+    static let progressInterval = 500
+
+    @MainActor
+    private static func importLoseItRows(
+        csvString: String,
+        context: ModelContext,
+        progress: LoseItProgress?
+    ) async throws -> ImportResult {
         var result = ImportResult()
         // parseCSV auto-detects tab vs comma separator
         let rows = parseCSV(csvString)
@@ -153,11 +183,23 @@ public struct CSVImporter {
 
         // Fetch canonical foods once — used to set canonicalFoodID on new FoodItems.
         let canonicalFoods = (try? context.fetch(FetchDescriptor<CanonicalFood>())) ?? []
+        // Load existing foods and the history index once: a fetch per row slows to a
+        // crawl as unsaved inserts pile up (59k rows took ~an hour).
+        var existingFoods = try LoseItFoodIndex(context: context)
+        let history = try FoodHistoryIndex(context: context)
+        var linker = FoodLogLinker()
 
         let minIdx = max(nameIdx, calIdx, protIdx, carbIdx, fatIdx, qtyIdx, unitsIdx, dateIdx)
 
+        let totalRows = rows.count - 1
+        var dateCache: [String: Date] = [:]
         for (rowIndex, row) in rows.dropFirst().enumerated() {
             let rowNum = rowIndex + 2
+            if rowIndex % progressInterval == 0 {
+                progress?(rowIndex, totalRows)
+                // A real suspension (not Task.yield) so the run loop draws the progress.
+                try await Task.sleep(for: .milliseconds(1))
+            }
             guard row.count > minIdx else {
                 result.errors.append("Row \(rowNum): not enough columns, skipped.")
                 continue
@@ -212,7 +254,7 @@ public struct CSVImporter {
             } else {
                 // Match on both name AND units so "Life Cereal (Cups)" and
                 // "Life Cereal (Grams)" are kept as separate FoodItems.
-                let existingFood = findLoseItFood(name: name, units: units, context: context)
+                let existingFood = existingFoods.food(name: name, units: units)
                 if let existing = existingFood {
                     food = existing
                     result.foodsSkipped += 1
@@ -238,20 +280,11 @@ public struct CSVImporter {
                     )?.id
                     context.insert(food)
 
-                    let (servingLabel, servingUnit): (String, String?)
-                    if units.isEmpty {
-                        servingLabel = "1 serving"
-                        servingUnit = ServingUnit.serving.rawValue
-                    } else if let knownUnit = ServingSizeParser.parseUnit(units) {
-                        servingLabel = "1 \(knownUnit.abbreviation)"
-                        servingUnit = knownUnit.rawValue
-                    } else {
-                        servingLabel = "1 \(units)"
-                        servingUnit = nil
-                    }
+                    let (servingLabel, servingUnit) = loseItServing(units: units)
                     let serving = ServingSize.nominal(label: servingLabel, unit: servingUnit)
                     serving.foodItem = food
                     context.insert(serving)
+                    existingFoods.add(food, name: name, servingLabel: servingLabel)
                     result.servingsCreated += 1
                     result.foodsCreated += 1
                 }
@@ -259,7 +292,18 @@ public struct CSVImporter {
             }
 
             // Parse date — LoseIt uses M/d/yy (two-digit year)
-            let timestamp = parseDate(dateStr, formatter: dateFormatter) ?? Date()
+            // Cached: a few thousand distinct days across 60k rows, and DateFormatter is slow.
+            // Unreadable date → skip; never fall back to "now" (it would look recently eaten).
+            let timestamp: Date
+            if let cached = dateCache[dateStr] {
+                timestamp = cached
+            } else if let parsed = parseDate(dateStr, formatter: dateFormatter) {
+                timestamp = parsed
+                dateCache[dateStr] = parsed
+            } else {
+                result.errors.append("Row \(rowNum): unreadable date \"\(dateStr)\", skipped.")
+                continue
+            }
 
             // Meal type from "Meal" column (Breakfast / Lunch / Dinner / Snacks)
             let mealStr  = mealIdx.flatMap { row[safe: $0]?.trimmingCharacters(in: .whitespaces) } ?? ""
@@ -272,12 +316,18 @@ public struct CSVImporter {
                 food: food,
                 serving: serving,
                 timestamp: timestamp,
-                context: context
+                attach: false
             )
             context.insert(log)
+            linker.add(log, food: food, serving: serving)
+            // The log's own date — old imports must never look recently eaten.
+            history.record(food: food, mealType: mealType, loggedAt: timestamp)
             result.logsCreated += 1
         }
 
+        progress?(totalRows, totalRows)
+        try await Task.sleep(for: .milliseconds(1))
+        linker.link()
         try context.save()
         return result
     }
@@ -336,6 +386,9 @@ public struct CSVImporter {
 
         // Fetch canonical foods once — used to set canonicalFoodID on new FoodItems.
         let canonicalFoodsEnriched = (try? context.fetch(FetchDescriptor<CanonicalFood>())) ?? []
+        var existingFoods = try LoseItFoodIndex(context: context)
+        let history = try FoodHistoryIndex(context: context)
+        var linker = FoodLogLinker()
 
         let minIdx = max(nameIdx, calIdx, protIdx, carbIdx, fatIdx, qtyIdx, unitsIdx, dateIdx)
 
@@ -386,7 +439,7 @@ public struct CSVImporter {
                 food = cached
                 result.foodsSkipped += 1
             } else {
-                let existingFood = findLoseItFood(name: name, units: units, context: context)
+                let existingFood = existingFoods.food(name: name, units: units)
                 if let existing = existingFood {
                     food = existing
                     result.foodsSkipped += 1
@@ -481,27 +534,22 @@ public struct CSVImporter {
                         food.fallbackSourceID = source.id
                     }
 
-                    let (servingLabel, servingUnit): (String, String?)
-                    if units.isEmpty {
-                        servingLabel = "1 serving"
-                        servingUnit = ServingUnit.serving.rawValue
-                    } else if let knownUnit = ServingSizeParser.parseUnit(units) {
-                        servingLabel = "1 \(knownUnit.abbreviation)"
-                        servingUnit = knownUnit.rawValue
-                    } else {
-                        servingLabel = "1 \(units)"
-                        servingUnit = nil
-                    }
+                    let (servingLabel, servingUnit) = loseItServing(units: units)
                     let serving = ServingSize.nominal(label: servingLabel, unit: servingUnit)
                     serving.foodItem = food
                     context.insert(serving)
+                    existingFoods.add(food, name: name, servingLabel: servingLabel)
                     result.servingsCreated += 1
                     result.foodsCreated += 1
                 }
                 foodCache[cacheKey] = food
             }
 
-            let timestamp = parseDate(dateStr, formatter: dateFormatter) ?? Date()
+            // Unreadable date → skip; never fall back to "now" (it would look recently eaten).
+            guard let timestamp = parseDate(dateStr, formatter: dateFormatter) else {
+                result.errors.append("Row \(rowNum): unreadable date \"\(dateStr)\", skipped.")
+                continue
+            }
             let mealStr   = mealIdx.flatMap { row[safe: $0]?.trimmingCharacters(in: .whitespaces) } ?? ""
             let mealType  = mealTypeFromLoseIt(mealStr)
             let serving   = food.defaultServing ?? food.servingSizes.first
@@ -511,12 +559,16 @@ public struct CSVImporter {
                 food: food,
                 serving: serving,
                 timestamp: timestamp,
-                context: context
+                attach: false
             )
             context.insert(log)
+            linker.add(log, food: food, serving: serving)
+            // The log's own date — old imports must never look recently eaten.
+            history.record(food: food, mealType: mealType, loggedAt: timestamp)
             result.logsCreated += 1
         }
 
+        linker.link()
         try context.save()
         return result
     }
@@ -841,6 +893,8 @@ public struct CSVImporter {
 
         let servingIdIdx = headers.firstIndex(of: "servingid")
         let dateFormatter = ISO8601DateFormatter()
+        let history = try FoodHistoryIndex(context: context)
+        var linker = FoodLogLinker()
 
         func col(_ name: String, row: [String]) -> Double? {
             headers.firstIndex(of: name).flatMap { Double(row[safe: $0] ?? "") }
@@ -855,7 +909,10 @@ public struct CSVImporter {
 
             let mealType  = MealType(rawValue: row[mealIdx]) ?? .snack
             let quantity  = Double(row[qtyIdx]) ?? 1.0
-            let timestamp = dateFormatter.date(from: row[tsIdx]) ?? Date()
+            guard let timestamp = dateFormatter.date(from: row[tsIdx]) else {
+                result.errors.append("logs.csv: unreadable timestamp \"\(row[tsIdx])\", skipped.")
+                continue
+            }
 
             // Resolve the serving that was active when the log was created
             let serving: ServingSize? = servingIdIdx.flatMap { idx in
@@ -869,8 +926,8 @@ public struct CSVImporter {
                 timestamp: timestamp,
                 mealType: mealType,
                 quantity: quantity,
-                foodItem: food,
-                servingSize: serving,
+                foodItem: nil,      // attached in bulk by `linker` — see FoodLogLinker
+                servingSize: nil,
                 caloriesAtLogTime:            Double(row[calIdx]) ?? 0,
                 proteinAtLogTime:             Double(row[protIdx]) ?? 0,
                 carbsAtLogTime:               Double(row[carbIdx]) ?? 0,
@@ -900,10 +957,13 @@ public struct CSVImporter {
                 caffeineAtLogTime:            col("caffeineatlogtime", row: row)
             )
             context.insert(log)
-            // Update history index for imported logs (same as live logging).
-            FoodHistoryEntry.upsert(food: food, mealType: mealType, in: context)
+            linker.add(log, food: food, serving: serving)
+            // Update the history index with the log's own date, so restored logs keep
+            // their real recency instead of all looking eaten at restore time.
+            history.record(food: food, mealType: mealType, loggedAt: timestamp)
             result.logsCreated += 1
         }
+        linker.link()
     }
 
     // MARK: - BiteLedger Recipes Import
@@ -1623,17 +1683,49 @@ public struct CSVImporter {
         return try? context.fetch(descriptor).first
     }
 
-    /// Like findFood, but also requires a matching serving size label.
-    /// Used by the LoseIt importer so "Life Cereal (Cups)" and
-    /// "Life Cereal (Grams)" are never treated as the same FoodItem.
-    private static func findLoseItFood(name: String, units: String, context: ModelContext) -> FoodItem? {
-        let descriptor = FetchDescriptor<FoodItem>(
-            predicate: #Predicate { $0.name == name }
-        )
-        guard let matches = try? context.fetch(descriptor) else { return nil }
-        let unitsLower = units.lowercased()
-        return matches.first { food in
-            food.servingSizes.contains { $0.label.lowercased() == unitsLower }
+    /// Serving label/unit a LoseIt import gives a new food for this "Units" value.
+    static func loseItServing(units: String) -> (label: String, unit: String?) {
+        if units.isEmpty {
+            return ("1 serving", ServingUnit.serving.rawValue)
+        } else if let knownUnit = ServingSizeParser.parseUnit(units) {
+            return ("1 \(knownUnit.abbreviation)", knownUnit.rawValue)
+        } else {
+            return ("1 \(units)", nil)
+        }
+    }
+
+    /// Existing foods keyed by name + serving label, loaded once per import.
+    ///
+    /// Matches on name AND serving so "Life Cereal (Cups)" and "Life Cereal (Grams)"
+    /// stay separate FoodItems. A food matches when one of its servings is labelled
+    /// with the raw LoseIt unit ("Cups") or the label this importer creates ("1 cup"),
+    /// so re-importing reuses the foods an earlier import made instead of duplicating them.
+    struct LoseItFoodIndex {
+        private var foods: [String: FoodItem] = [:]
+
+        @MainActor
+        init(context: ModelContext) throws {
+            var descriptor = FetchDescriptor<FoodItem>()
+            descriptor.relationshipKeyPathsForPrefetching = [\.servingSizes]
+            for food in try context.fetch(descriptor) {
+                for serving in food.servingSizes {
+                    let key = Self.key(food.name, serving.label)
+                    if foods[key] == nil { foods[key] = food }
+                }
+            }
+        }
+
+        func food(name: String, units: String) -> FoodItem? {
+            foods[Self.key(name, units)]
+                ?? foods[Self.key(name, CSVImporter.loseItServing(units: units).label)]
+        }
+
+        mutating func add(_ food: FoodItem, name: String, servingLabel: String) {
+            foods[Self.key(name, servingLabel)] = food
+        }
+
+        private static func key(_ name: String, _ label: String) -> String {
+            "\(name)|\(label.lowercased())"
         }
     }
 
