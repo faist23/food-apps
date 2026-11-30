@@ -2276,3 +2276,21 @@ final class HistorySummaryTests: XCTestCase {
         XCTAssertTrue(s.topFoodsByFilter[MealType.dinner.rawValue]!.allTime.isEmpty)
     }
 }
+
+// MARK: - NutritionCalculator.macroSplit Tests
+
+final class MacroSplitTests: XCTestCase {
+    func testMacroSplit_usesFourFourNine() {
+        // 25 g protein (100 kcal), 50 g carbs (200 kcal), 20 g fat (180 kcal) → 480 kcal
+        let s = NutritionCalculator.macroSplit(protein: 25, carbs: 50, fat: 20)
+        XCTAssertEqual(s.protein, 100.0 / 480, accuracy: 1e-9)
+        XCTAssertEqual(s.carbs, 200.0 / 480, accuracy: 1e-9)
+        XCTAssertEqual(s.fat, 180.0 / 480, accuracy: 1e-9)
+        XCTAssertEqual(s.protein + s.carbs + s.fat, 1, accuracy: 1e-9)
+    }
+
+    func testMacroSplit_zero() {
+        let s = NutritionCalculator.macroSplit(protein: 0, carbs: 0, fat: 0)
+        XCTAssertEqual([s.protein, s.carbs, s.fat], [0, 0, 0])
+    }
+}

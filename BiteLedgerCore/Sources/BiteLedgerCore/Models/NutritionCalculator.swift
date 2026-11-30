@@ -263,6 +263,22 @@ public struct NutritionCalculator {
 
     /// Sums nutrition across multiple FoodLogs for a given day.
     /// Always reads frozen AtLogTime values — never recalculates.
+    /// Share of macro calories from each macronutrient (fractions summing to 1, or all 0).
+    public struct MacroSplit: Equatable, Sendable {
+        public let protein: Double
+        public let carbs: Double
+        public let fat: Double
+    }
+
+    /// Splits macro calories using 4 kcal/g (protein, carbs) and 9 kcal/g (fat).
+    /// Based on macro calories, not label calories, so the three shares always sum to 100 %.
+    public static func macroSplit(protein: Double, carbs: Double, fat: Double) -> MacroSplit {
+        let p = protein * 4, c = carbs * 4, f = fat * 9
+        let total = p + c + f
+        guard total > 0 else { return MacroSplit(protein: 0, carbs: 0, fat: 0) }
+        return MacroSplit(protein: p / total, carbs: c / total, fat: f / total)
+    }
+
     public static func dailyTotal(logs: [FoodLog]) -> Result {
         logs.reduce(.zero) { total, log in
             total + fromLog(log)
