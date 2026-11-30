@@ -2240,3 +2240,39 @@ final class FoodLogNutrientBackfillTests: XCTestCase {
         XCTAssertEqual(log.backfillMissingNutrients(from: food), .nothingMissing)
     }
 }
+
+// MARK: - HistoryView.summarize Tests (background whole-history stats)
+
+final class HistorySummaryTests: XCTestCase {
+    private let cal = Calendar(identifier: .gregorian)
+    private func date(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 9) -> Date {
+        cal.date(from: DateComponents(year: y, month: m, day: d, hour: h))!
+    }
+
+    func testSummarize_daysTopFoodsAndFilters() {
+        let now = date(2026, 11, 29)
+        let since = date(2024, 11, 29, 0)
+        let facts: [HistoryView.LogFact] = [
+            .init(timestamp: date(2026, 11, 28), mealType: .breakfast, foodName: "Oats"),
+            .init(timestamp: date(2026, 11, 28, 15), mealType: .snack, foodName: "Apple"),   // same day
+            .init(timestamp: date(2026, 3, 1), mealType: .breakfast, foodName: "Oats"),
+            .init(timestamp: date(2025, 6, 1), mealType: .lunch, foodName: "Salad"),
+            .init(timestamp: date(2022, 1, 1), mealType: .lunch, foodName: "Old Soup"),     // > 2 years
+            .init(timestamp: date(2026, 1, 2), mealType: .dinner, foodName: nil),           // food deleted
+        ]
+
+        let s = HistoryView.summarize(facts, topFoodsSince: since, now: now, calendar: cal)
+
+        XCTAssertEqual(s.totalUniqueDays, 5, "all-time unique days, including > 2 years and deleted foods")
+        let all = s.topFoodsByFilter["all"]!
+        XCTAssertEqual(all.allTime.first?.name, "Oats")
+        XCTAssertEqual(all.allTime.first?.count, 2)
+        XCTAssertFalse(all.allTime.contains { $0.name == "Old Soup" }, "top foods stay within 2 years")
+        XCTAssertEqual(all.thisYear.map(\.name), ["Oats", "Apple"])
+        XCTAssertEqual(all.lastYear.map(\.name), ["Salad"])
+
+        XCTAssertEqual(s.topFoodsByFilter[MealType.breakfast.rawValue]!.allTime.map(\.name), ["Oats"])
+        XCTAssertEqual(s.topFoodsByFilter[MealType.snack.rawValue]!.allTime.map(\.name), ["Apple"])
+        XCTAssertTrue(s.topFoodsByFilter[MealType.dinner.rawValue]!.allTime.isEmpty)
+    }
+}
